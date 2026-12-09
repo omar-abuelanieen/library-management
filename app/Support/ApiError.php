@@ -10,6 +10,8 @@ use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\HttpKernel\Exception\TooManyRequestsHttpException;
+use App\Exceptions\ConfirmationRequiredException;
+
 use Throwable;
 
 class ApiError
@@ -35,8 +37,11 @@ class ApiError
             $e instanceof NotFoundHttpException => self::response('not_found', 'Resource not found.', 404),
             $e instanceof TooManyRequestsHttpException => self::response('too_many_requests', 'Too many requests.', 429),
             $e instanceof HttpExceptionInterface => self::response('http_error', $e->getMessage() ?: 'Error', $e->getStatusCode()),
+            $e instanceof ConfirmationRequiredException => self::response('confirmation_required', $e->getMessage(), 403),
             // في الـ debug سيبه لـ Laravel عشان تشوف الـ stack trace
             default => config('app.debug') ? null : self::response('server_error', 'Server error.', 500),
         };
     }
 }
+
+

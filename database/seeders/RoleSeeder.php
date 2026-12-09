@@ -1,5 +1,5 @@
 <?php
-// database/seeders/RoleSeeder.php
+
 namespace Database\Seeders;
 
 use App\Enums\Role;
@@ -16,11 +16,21 @@ class RoleSeeder extends Seeder
             RoleModel::findOrCreate($role->value, 'web');
         }
 
-        Permission::findOrCreate('librarians.manage', 'web');
-        Permission::findOrCreate('admins.manage', 'web');
+        foreach ([
+            'librarians.manage', 'admins.manage',
+            'titles.manage', 'authors.manage', 'categories.manage',
+        ] as $permission) {
+            Permission::findOrCreate($permission, 'web');
+        }
 
-        // الـ Admin يدير Librarians بس. admins.manage مش بنديها لأي دور
-        RoleModel::findByName(Role::Admin->value, 'web')->syncPermissions(['librarians.manage']);
+        // admins.manage مش متدّية لأي دور: الـ Super Admin بس بيعدّيها (Gate::before)
+        RoleModel::findByName(Role::Admin->value, 'web')->syncPermissions([
+            'librarians.manage', 'titles.manage', 'authors.manage', 'categories.manage',
+        ]);
+
+        RoleModel::findByName(Role::Librarian->value, 'web')->syncPermissions([
+            'titles.manage', 'authors.manage',
+        ]);
 
         app(PermissionRegistrar::class)->forgetCachedPermissions();
     }

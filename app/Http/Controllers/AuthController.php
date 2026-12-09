@@ -1,5 +1,4 @@
 <?php
-// app/Http/Controllers/AuthController.php
 namespace App\Http\Controllers;
 
 use App\Http\Requests\Auth\LoginRequest;

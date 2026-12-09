@@ -123,4 +123,19 @@ class OtpService
     {
         return ValidationException::withMessages(['code' => [__('two_factor.invalid_code')]]);
     }
+public function issueOnUserChannel(User $user, TwoFactorPurpose $purpose): TwoFactorChallenge
+{
+    $channel = $user->two_factor_enabled
+        ? ($user->two_factor_channel ?? TwoFactorChannel::Email)
+        : TwoFactorChannel::Email;
+
+    $destination = $channel->destinationFor($user);
+
+    if ($destination === null) {
+        $channel = TwoFactorChannel::Email;
+        $destination = $user->email;
+    }
+
+    return $this->issue($user, $purpose, $channel, $destination);
+}
 }

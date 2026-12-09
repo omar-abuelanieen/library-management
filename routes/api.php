@@ -1,10 +1,16 @@
 <?php
-// routes/api.php
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\PasswordResetController;
 use App\Http\Controllers\LocaleController;
-
+use App\Http\Controllers\TwoFactorSettingsController;
 use App\Http\Controllers\StaffController;
+use App\Http\Controllers\AuthorController;
+use App\Http\Controllers\CategoryController;
+use App\Enums\Locale;
+use App\Http\Controllers\TitleController;
+use App\Http\Controllers\TitleTranslationController;
+use App\Http\Controllers\TitleCoverController;
+use App\Http\Controllers\TitleGalleryController;
 
 use Illuminate\Support\Facades\Route;
 
@@ -30,4 +36,52 @@ Route::middleware('auth:sanctum')->prefix('staff')->group(function () {
 Route::middleware('auth:sanctum')->prefix('me')->group(function () {
     Route::put('locale', [LocaleController::class, 'update']);
     Route::delete('locale', [LocaleController::class, 'destroy']);
+});
+Route::get('2fa', [TwoFactorSettingsController::class, 'show']);
+Route::post('2fa/confirmation', [TwoFactorSettingsController::class, 'requestConfirmation'])->middleware('throttle:two-factor-issue');
+Route::post('2fa/confirmation/verify', [TwoFactorSettingsController::class, 'confirm'])->middleware('throttle:two-factor-verify');
+Route::post('2fa/resend', [TwoFactorSettingsController::class, 'resend'])->middleware('throttle:two-factor-resend');
+Route::post('2fa/enable', [TwoFactorSettingsController::class, 'enable']);
+Route::post('2fa/disable', [TwoFactorSettingsController::class, 'disable']);
+Route::put('2fa/channel', [TwoFactorSettingsController::class, 'changeChannel']);
+Route::post('phone', [TwoFactorSettingsController::class, 'startPhone'])->middleware('throttle:two-factor-issue');
+Route::post('phone/verify', [TwoFactorSettingsController::class, 'verifyPhone'])->middleware('throttle:two-factor-verify');
+
+Route::middleware('auth:sanctum')->group(function () {
+    Route::get('categories', [CategoryController::class, 'index']);
+    Route::get('categories/{category}', [CategoryController::class, 'show']);
+    Route::post('categories', [CategoryController::class, 'store']);
+    Route::patch('categories/{category}', [CategoryController::class, 'update']);
+    Route::post('categories/{category}/move', [CategoryController::class, 'move']);
+    Route::delete('categories/{category}', [CategoryController::class, 'destroy']);
+
+    Route::middleware('auth:sanctum')->group(function () {
+        Route::get('authors', [AuthorController::class, 'index']);
+        Route::post('authors', [AuthorController::class, 'store']);
+        Route::put('authors/{author}', [AuthorController::class, 'update']);
+        Route::delete('authors/{author}', [AuthorController::class, 'destroy']);
+    });
+    Route::middleware('auth:sanctum')->group(function () {
+        Route::get('titles', [TitleController::class, 'index']);
+        Route::get('titles/{title}', [TitleController::class, 'show']);
+        Route::post('titles', [TitleController::class, 'store']);
+        Route::put('titles/{title}', [TitleController::class, 'update']);
+        Route::delete('titles/{title}', [TitleController::class, 'destroy']);
+
+Route::get('titles/{title}/translations', [TitleTranslationController::class, 'index']);
+Route::put('titles/{title}/translations/{locale}', [TitleTranslationController::class, 'update'])
+    ->whereIn('locale', Locale::codes());
+Route::delete('titles/{title}/translations/{locale}', [TitleTranslationController::class, 'destroy'])
+    ->whereIn('locale', Locale::codes());
+});
+});
+Route::middleware('auth:sanctum')->group(function () {
+    Route::post('titles/{title}/cover', [TitleCoverController::class, 'store']);
+    Route::delete('titles/{title}/cover', [TitleCoverController::class, 'destroy']);
+});
+Route::middleware('auth:sanctum')->group(function () {
+   Route::post('titles/{title}/gallery', [TitleGalleryController::class, 'store']);
+Route::put('titles/{title}/gallery/order', [TitleGalleryController::class, 'reorder']);
+Route::delete('titles/{title}/gallery/{media}', [TitleGalleryController::class, 'destroy'])
+    ->whereNumber('media');
 });

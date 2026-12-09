@@ -42,26 +42,16 @@ class AuthService
         return $this->signIn($user);
     }
 
-    // الباب الوحيد لفتح جلسة بعد التأكد من هوية اليوزر (باسورد دلوقتي، وsocial login في M10)
-    public function signIn(User $user): SignInResult
-    {
-        if (! $user->two_factor_enabled) {
-            return new SignInResult($user, token: $this->issueToken($user));
-        }
-
-        $channel = $user->two_factor_channel ?? TwoFactorChannel::Email;
-        $destination = $channel->destinationFor($user);
-
-        // SMS مفعّلة بس الرقم مش مؤكد (أو اتشال): نرجع للإيميل بدل ما نقفل اليوزر برا حسابه
-        if ($destination === null) {
-            $channel = TwoFactorChannel::Email;
-            $destination = $user->email;
-        }
-
-        $challenge = $this->otp->issue($user, TwoFactorPurpose::Login, $channel, $destination);
-
-        return new SignInResult($user, challenge: $challenge);
+   public function signIn(User $user): SignInResult
+{
+    if (! $user->two_factor_enabled) {
+        return new SignInResult($user, token: $this->issueToken($user));
     }
+
+    $challenge = $this->otp->issueOnUserChannel($user, TwoFactorPurpose::Login);
+
+    return new SignInResult($user, challenge: $challenge);
+}
 
     public function completeTwoFactor(string $challengeId, string $code): SignInResult
     {
@@ -83,7 +73,7 @@ class AuthService
     public function logout(User $user): void
     {
         $token = $user->currentAccessToken();
- 
+
         if ($token instanceof \Laravel\Sanctum\PersonalAccessToken) {
             $token->delete();
         }

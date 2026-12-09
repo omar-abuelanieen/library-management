@@ -56,6 +56,9 @@ RateLimiter::for('password-reset', fn (Request $request) =>
 RateLimiter::for('two-factor-resend', fn (Request $request) =>
     Limit::perMinute(3)->by((string) $request->input('challenge_id').'|'.$request->ip()));
         Notification::extend('sms', fn ($app) => $app->make(SmsLogChannel::class));
+
+        RateLimiter::for('two-factor-issue', fn (Request $request) =>
+    Limit::perMinute(3)->by((string) ($request->user()?->id ?? $request->ip())));
     }
 
 }
