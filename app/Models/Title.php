@@ -7,6 +7,7 @@ use Astrotomic\Translatable\Translatable;
 use Astrotomic\Translatable\Contracts\Translatable as TranslatableContract;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Spatie\MediaLibrary\HasMedia;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Spatie\MediaLibrary\InteractsWithMedia;
 
 class Title extends Model implements TranslatableContract,HasMedia
@@ -28,9 +29,13 @@ class Title extends Model implements TranslatableContract,HasMedia
     }
  public const GALLERY_LIMIT = 8;
 
-    public function registerMediaCollections(): void
-    {
-        $this->addMediaCollection('cover')->singleFile(); 
-        $this->addMediaCollection('gallery')->maxItems(self::GALLERY_LIMIT);
-    }
+  public function registerMediaCollections(): void
+{
+    $this->addMediaCollection('cover')->singleFile();
+    $this->addMediaCollection('gallery');
+}
+    public function copies(): HasMany
+{
+    return $this->hasMany(Copy::class);
+}
 }

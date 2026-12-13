@@ -33,7 +33,6 @@ final class Isbn
         return (10 - $sum % 10) % 10;
     }
 
-    // ISBN-10: الأرقام بأوزان 10 لـ 1، والمجموع لازم يقبل القسمة على 11 (و X معناها 10)
     private static function isValid10(string $isbn): bool
     {
         if (! preg_match('/^\d{9}[\dX]$/', $isbn)) {

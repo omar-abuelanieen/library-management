@@ -28,9 +28,10 @@ class TitleResource extends JsonResource
             'created_at' => $this->created_at?->toIso8601String(),
             'cover_url' => $this->getFirstMediaUrl('cover') ?: null,
             'gallery' => $this->getMedia('gallery')->map(fn ($m) => [
-    'id'  => $m->id,
-    'url' => $m->getUrl(),
-])->values(),
+                'id'  => $m->id,
+                'url' => $m->getUrl(),
+            ])->values(),
+            'available_copies_count' => (int) ($this->available_copies_count ?? 0),
         ];
     }
 
