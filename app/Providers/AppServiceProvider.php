@@ -15,16 +15,23 @@ use Illuminate\Support\Facades\Notification;
 use App\Events\PasswordResetRequested;
 use App\Listeners\SendPasswordResetNotification;
 use Illuminate\Support\Facades\Event;
+use App\Payments\Gateways\CashGateway;
+use App\Payments\Gateways\FakeGateway;
+use App\Payments\PaymentGatewayManager;
+
 
 class AppServiceProvider extends ServiceProvider
 {
     /**
      * Register any application services.
      */
-    public function register(): void
-    {
-        //
-    }
+  public function register(): void
+{
+  $this->app->singleton(CashGateway::class);
+$this->app->singleton(FakeGateway::class);
+$this->app->tag([CashGateway::class, FakeGateway::class], 'payment.gateways');
+$this->app->bind(PaymentGatewayManager::class, fn ($app) => new PaymentGatewayManager($app->tagged('payment.gateways')));
+}
 
     /**
      * Bootstrap any application services.

@@ -7,10 +7,12 @@ use Database\Factories\UserFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use App\Enums\TwoFactorChannel;
 use Laravel\Sanctum\HasApiTokens;
+
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Spatie\Permission\Traits\HasRoles;
 
@@ -40,5 +42,28 @@ class User extends Authenticatable
     public function preferredLocale():?string{
         return $this->locale;
     }
+public function memberships(): HasMany
+{
+    return $this->hasMany(Membership::class);
+}
 
+public function invoices(): HasMany
+{
+    return $this->hasMany(Invoice::class);
+}
+
+public function fines(): HasMany
+{
+    return $this->hasMany(Fine::class);
+}
+
+public function cashSessions(): HasMany
+{
+    return $this->hasMany(CashSession::class);
+}
+
+public function activeMembership(): ?Membership
+{
+    return $this->memberships()->active()->orderByDesc('expires_at')->first();
+}
 }
