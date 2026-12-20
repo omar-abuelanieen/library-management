@@ -10,3 +10,5 @@ Artisan::command('inspire', function () {
 Schedule::command('inventory:reconcile')
     ->dailyAt('02:00')
     ->withoutOverlapping(120);
+
+Schedule::command('webhooks:retry')->everyFiveMinutes()->withoutOverlapping();

@@ -24,5 +24,10 @@ return Application::configure(basePath: dirname(__DIR__))
 
         $exceptions->render(fn (Throwable $e, Request $request) =>
             $request->is('api/*') ? ApiError::fromThrowable($e) : null);
+            $exceptions->render(function (\DomainException $e, \Illuminate\Http\Request $request) {
+    if ($request->is('api/*')) {
+        return response()->json(['message' => $e->getMessage()], 422);
+    }
+});
     })
     ->create();

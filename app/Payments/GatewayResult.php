@@ -9,6 +9,7 @@ final readonly class GatewayResult
         public PaymentOutcome $outcome,
         public ?string $reference = null,
         public ?string $failureReason = null,
+        public ?string $checkoutUrl = null,
     ) {}
 
     public static function succeeded(?string $reference = null): self
@@ -21,8 +22,18 @@ final readonly class GatewayResult
         return new self(PaymentOutcome::Failed, $reference, $reason);
     }
 
+    public static function pending(string $reference, string $checkoutUrl): self
+    {
+        return new self(PaymentOutcome::Pending, $reference, null, $checkoutUrl);
+    }
+
     public function isSucceeded(): bool
     {
         return $this->outcome === PaymentOutcome::Succeeded;
+    }
+
+    public function isPending(): bool
+    {
+        return $this->outcome === PaymentOutcome::Pending;
     }
 }

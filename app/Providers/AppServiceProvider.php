@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\Event;
 use App\Payments\Gateways\CashGateway;
 use App\Payments\Gateways\FakeGateway;
 use App\Payments\PaymentGatewayManager;
-
+use App\Payments\Gateways\PaymobGateway;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -30,7 +30,15 @@ class AppServiceProvider extends ServiceProvider
   $this->app->singleton(CashGateway::class);
 $this->app->singleton(FakeGateway::class);
 $this->app->tag([CashGateway::class, FakeGateway::class], 'payment.gateways');
-$this->app->bind(PaymentGatewayManager::class, fn ($app) => new PaymentGatewayManager($app->tagged('payment.gateways')));
+$this->app->singleton(PaymobGateway::class);
+
+$this->app->singleton(PaymentGatewayManager::class, function ($app) {
+    $card = config('payments.card_gateway') === 'paymob'
+        ? $app->make(PaymobGateway::class)
+        : $app->make(FakeGateway::class);
+
+    return new PaymentGatewayManager([$app->make(CashGateway::class), $card]);
+});
 }
 
     /**

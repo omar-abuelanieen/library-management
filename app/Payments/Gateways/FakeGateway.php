@@ -13,13 +13,19 @@ final class FakeGateway implements PaymentGatewayInterface
     private array $chargeQueue = [];
 
     /** @var array<int, GatewayResult> */
+   public function willPend(): self
+{
+    $this->chargeQueue[] = GatewayResult::pending($this->ref(), '');
+    return $this;
+}
+    /** @var array<int, GatewayResult> */
     private array $refundQueue = [];
 
     private int $counter = 0;
 
     public function method(): PaymentMethod
     {
-        return PaymentMethod::Card; 
+        return PaymentMethod::Card;
     }
 
     public function willSucceed(): self
@@ -46,10 +52,16 @@ final class FakeGateway implements PaymentGatewayInterface
         return $this;
     }
 
-    public function charge(Payment $payment): GatewayResult
-    {
-        return array_shift($this->chargeQueue) ?? GatewayResult::succeeded($this->ref());
+public function charge(Payment $payment, string $reference): GatewayResult
+{
+    $next = array_shift($this->chargeQueue);
+
+    if ($next === 'pending') {
+        return GatewayResult::pending($reference, 'https://fake.test/checkout/'.$reference);
     }
+
+    return $next ?? GatewayResult::succeeded($this->ref());
+}
 
     public function refund(Payment $payment, int $amountMinor): GatewayResult
     {

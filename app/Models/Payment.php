@@ -36,4 +36,8 @@ class Payment extends Model
     {
         return $this->hasMany(Refund::class);
     }
+    public function intents(): HasMany
+{
+    return $this->hasMany(PaymentIntent::class);
+}
 }

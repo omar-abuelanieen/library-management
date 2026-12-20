@@ -9,7 +9,6 @@ interface PaymentGatewayInterface
 {
     public function method(): PaymentMethod;
 
-    public function charge(Payment $payment): GatewayResult;
-
+public function charge(Payment $payment, string $reference): GatewayResult;
     public function refund(Payment $payment, int $amountMinor): GatewayResult;
 }

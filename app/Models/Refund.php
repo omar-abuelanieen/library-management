@@ -9,10 +9,10 @@ class Refund extends Model
 {
     const UPDATED_AT = null;
 
-    protected $fillable = [
-        'payment_id', 'amount_minor', 'outcome', 'reason',
-        'gateway_reference', 'cash_session_id', 'user_id',
-    ];
+   protected $fillable = [
+    'payment_id', 'amount_minor', 'outcome', 'reason',
+    'gateway_reference', 'cash_session_id', 'user_id', 'idempotency_key',
+];
 
     protected function casts(): array
     {

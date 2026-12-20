@@ -18,6 +18,8 @@ use App\Http\Controllers\LedgerController;
 use App\Http\Controllers\CopyPhotoController;
 use App\Http\Controllers\BorrowingController;
 use App\Http\Controllers\ReservationController;
+use App\Http\Controllers\InvoicePaymentController;
+use App\Http\Controllers\PaymentRefundController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('auth')->group(function () {
@@ -114,7 +116,7 @@ Route::post('copies/{copy}/for-sale', [CopyStatusController::class, 'forSale']);
 Route::get('copies/{copy}/ledger', [LedgerController::class, 'copy']);
 Route::get('titles/{title}/ledger', [LedgerController::class, 'title'])->whereNumber('title');
     Route::post('ledger-entries/{ledgerEntry}/reverse', [CopyStatusController::class, 'reverse']);
-Route::post('copies/{copy}/move', [CopyStatusController::class, 'move']); 
+Route::post('copies/{copy}/move', [CopyStatusController::class, 'move']);
 Route::post('copies/{copy}/photos', [CopyPhotoController::class, 'store']);
 Route::delete('copies/{copy}/photos/{photo}', [CopyPhotoController::class, 'destroy'])->whereNumber('photo');
 });
@@ -128,4 +130,11 @@ Route::middleware('auth:sanctum')->group(function(){
 Route::get('reservations', [ReservationController::class, 'index']);
 Route::post('titles/{title}/reservations', [ReservationController::class, 'store']);
 Route::post('reservations/{reservation}/cancel', [ReservationController::class, 'cancel']);
+});
+Route::post('webhooks/paymob', \App\Http\Controllers\PaymobWebhookController::class);
+Route::middleware('auth:sanctum')->group(function () {
+    Route::get('invoices/{invoice}/payments', [InvoicePaymentController::class, 'index']);
+    Route::post('invoices/{invoice}/payments', [InvoicePaymentController::class, 'store']);
+    Route::post('payments/{payment}/retry',    [InvoicePaymentController::class, 'retry']);
+Route::post('payments/{payment}/refunds', [PaymentRefundController::class, 'store']);
 });

@@ -13,8 +13,7 @@ final class CashGateway implements PaymentGatewayInterface
         return PaymentMethod::Cash;
     }
 
-    public function charge(Payment $payment): GatewayResult
-    {
+public function charge(Payment $payment, string $reference): GatewayResult    {
         return GatewayResult::succeeded();
     }
 
