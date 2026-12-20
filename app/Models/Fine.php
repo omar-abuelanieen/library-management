@@ -5,6 +5,7 @@ use App\Enums\FineType;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Fine extends Model
 {
@@ -28,5 +29,9 @@ class Fine extends Model
     public function source(): MorphTo
     {
         return $this->morphTo();
+    }
+    public function reversal(): HasOne
+    {
+        return $this->hasOne(FineReversal::class);
     }
 }

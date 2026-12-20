@@ -9,6 +9,7 @@ use App\Http\Resources\LedgerEntryResource;
 use App\Models\Copy;
 use App\Models\LedgerEntry;
 use App\Services\InventoryService;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 
 class CopyStatusController extends Controller
@@ -52,5 +53,19 @@ class CopyStatusController extends Controller
         return new LedgerEntryResource(
             $this->inventory->reverse($ledgerEntry, $request->user(), $request->validated('reason'))
         );
+    }
+    public function move(Request $request, Copy $copy): CopyResource
+    {
+        Gate::authorize('changeStatus', $copy);
+
+        $data = $request->validate([
+            'location_id' => ['required', 'integer', 'exists:locations,id'],
+            'reason'      => ['required', 'string'],
+        ]);
+
+        $copy->location_id = $data['location_id'];
+        $copy->save();
+
+        return new CopyResource($copy->refresh());
     }
 }

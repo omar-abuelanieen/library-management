@@ -66,4 +66,13 @@ public function activeMembership(): ?Membership
 {
     return $this->memberships()->active()->orderByDesc('expires_at')->first();
 }
+public function reservations(): HasMany
+{
+    return $this->hasMany(Reservation::class);
+}
+
+public function borrowings(): HasMany
+{
+    return $this->hasMany(Borrowing::class);
+}
 }

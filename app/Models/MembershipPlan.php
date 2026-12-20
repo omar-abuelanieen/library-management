@@ -10,7 +10,7 @@ class MembershipPlan extends Model
 
     protected $fillable = [
         'name', 'fee_minor', 'duration_days', 'borrowing_limit',
-        'reservation_limit', 'borrow_days', 'is_active',
+        'reservation_limit', 'borrow_days', 'is_active','lost_after_days'
     ];
 
     protected function casts(): array

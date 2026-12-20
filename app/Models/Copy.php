@@ -44,4 +44,13 @@ class Copy extends Model implements HasMedia
     {
         return $this->hasMany(LedgerEntry::class);
     }
+    public function reservations(): HasMany
+{
+    return $this->hasMany(Reservation::class, 'copies_id');
+}
+
+public function borrowings(): HasMany
+{
+    return $this->hasMany(Borrowing::class, 'copies_id');
+}
 }

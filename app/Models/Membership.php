@@ -13,7 +13,7 @@ class Membership extends Model
     protected $fillable = [
         'user_id', 'membership_plan_id', 'invoice_id', 'plan_name', 'fee_minor',
         'duration_days', 'borrowing_limit', 'reservation_limit', 'borrow_days',
-        'starts_at', 'expires_at',
+        'starts_at', 'expires_at','lost_after_days'
     ];
 
     protected function casts(): array
@@ -60,4 +60,8 @@ class Membership extends Model
     {
         return $this->belongsTo(Invoice::class);
     }
+    public function lostAfterDays(): int
+{
+    return $this->lost_after_days ?? $this->plan->lost_after_days;
+}
 }

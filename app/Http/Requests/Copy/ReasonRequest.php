@@ -7,13 +7,14 @@ class ReasonRequest extends FormRequest
 {
     public function authorize(): bool
     {
-        return true;  
+        return true;
     }
 
     public function rules(): array
     {
         return [
-            'reason' => ['required', 'string', 'min:3', 'max:500'],
+            'location_id' => ['required', 'integer', 'exists:locations,id'],
+        'reason'      => ['required', 'string']
         ];
     }
 }

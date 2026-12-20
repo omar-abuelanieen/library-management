@@ -16,7 +16,8 @@ use App\Http\Controllers\PurchaseOrderController;
 use App\Http\Controllers\CopyStatusController;
 use App\Http\Controllers\LedgerController;
 use App\Http\Controllers\CopyPhotoController;
-
+use App\Http\Controllers\BorrowingController;
+use App\Http\Controllers\ReservationController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('auth')->group(function () {
@@ -113,7 +114,18 @@ Route::post('copies/{copy}/for-sale', [CopyStatusController::class, 'forSale']);
 Route::get('copies/{copy}/ledger', [LedgerController::class, 'copy']);
 Route::get('titles/{title}/ledger', [LedgerController::class, 'title'])->whereNumber('title');
     Route::post('ledger-entries/{ledgerEntry}/reverse', [CopyStatusController::class, 'reverse']);
-    Route::get('copies/{copy}/photos', [CopyPhotoController::class, 'index']);
+Route::post('copies/{copy}/move', [CopyStatusController::class, 'move']); 
 Route::post('copies/{copy}/photos', [CopyPhotoController::class, 'store']);
 Route::delete('copies/{copy}/photos/{photo}', [CopyPhotoController::class, 'destroy'])->whereNumber('photo');
+});
+
+
+Route::middleware('auth:sanctum')->group(function () {
+    Route::get('my/borrowings', [BorrowingController::class, 'index']);
+});
+Route::middleware('auth:sanctum')->group(function(){
+   Route::get('my/reservations', [ReservationController::class, 'index']);
+Route::get('reservations', [ReservationController::class, 'index']);
+Route::post('titles/{title}/reservations', [ReservationController::class, 'store']);
+Route::post('reservations/{reservation}/cancel', [ReservationController::class, 'cancel']);
 });

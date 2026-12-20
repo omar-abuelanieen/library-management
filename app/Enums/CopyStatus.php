@@ -11,6 +11,7 @@ enum CopyStatus : String
     case ForSale ='for_sale';
     case HeldForOrder ='held_for_order';
     case Sold ='sold';
+    case Moved ='moved';
 
 
 
@@ -20,7 +21,7 @@ public function countAsAvailable():bool
 }
 public static function availabilityChange(?self $from, self $to): int
 {
- return (int) $to->countAsAvailable() - (int) ($from?->countAsAvailable() ?? false);   
+ return (int) $to->countAsAvailable() - (int) ($from?->countAsAvailable() ?? false);
 }
 
 }

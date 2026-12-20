@@ -115,6 +115,29 @@ private function change(
         return $locked;
     });
 }
+public function move(
+    Copy $copy,
+    CopyStatus $to,
+    LedgerEntryType $type,
+    User $actor,
+    ?string $reason = null,
+    ?Model $source = null,
+): Copy {
+    return DB::transaction(function () use ($copy, $to, $type, $actor, $reason, $source) {
+        $locked = $this->lockCopy($copy);
+
+        if ($locked->status === $to) {
+            throw new ConflictException(
+                "The copy is already {$to->value}.",
+                'copy_invalid_status',
+            );
+        }
+
+        $this->apply($locked, $locked->status, $to, $type, $actor, $source, $reason);
+
+        return $locked;
+    });
+}
 public function markForSale(Copy $copy, User $user, string $reason, int $priceMinor): Copy
 {
     return DB::transaction(function () use ($copy, $user, $reason, $priceMinor) {
@@ -136,6 +159,28 @@ public function markForSale(Copy $copy, User $user, string $reason, int $priceMi
         $this->apply(
             $locked, $locked->status, CopyStatus::ForSale,
             LedgerEntryType::MarkedForSale, $user, null, $reason,
+        );
+
+        return $locked;
+    });
+}
+
+public function relocate(Copy $copy, int $locationId, User $user, string $reason): Copy{
+    return DB::transaction(function () use ($copy, $locationId, $user, $reason) {
+        $locked = $this->lockCopy($copy);
+
+        if (! in_array($locked->status, [CopyStatus::Available, CopyStatus::Withdrawn], true)) {
+            throw new ConflictException(
+                "A {$locked->status->value} copy cannot be moved.",
+                'copy_invalid_status',
+            );
+        }
+
+        $locked->location_id = $locationId;
+
+        $this->apply(
+            $locked, $locked->status, $locked->status,
+            LedgerEntryType::Moved, $user, null, $reason,
         );
 
         return $locked;

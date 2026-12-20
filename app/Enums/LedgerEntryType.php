@@ -8,4 +8,7 @@ enum LedgerEntryType: string
     case Withdrawn = 'withdrawn';
     case MarkedForSale = 'marked_for_sale';
     case Reversal = 'reversal';
+    case ReservationReleased ='reservation_released';
+    case Reserved= 'resered';
+    case Moved='moved'; 
 }
