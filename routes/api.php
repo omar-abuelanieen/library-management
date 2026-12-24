@@ -20,6 +20,15 @@ use App\Http\Controllers\BorrowingController;
 use App\Http\Controllers\ReservationController;
 use App\Http\Controllers\InvoicePaymentController;
 use App\Http\Controllers\PaymentRefundController;
+use App\Http\Controllers\ReturnBorrowingController;
+use App\Http\Controllers\CheckoutController;
+use App\Http\Controllers\ReportLostBorrowingController;
+use App\Http\Controllers\CollectReservationController;
+use App\Http\Controllers\FoundBorrowingController;
+use App\Http\Controllers\LibrarySettingsController;
+use App\Http\Controllers\LocationController;
+
+
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('auth')->group(function () {
@@ -33,6 +42,7 @@ Route::post('2fa/resend', [AuthController::class, 'resendTwoFactor'])->middlewar
     Route::middleware('auth:sanctum')->group(function () {
         Route::post('logout', [AuthController::class, 'logout']);
         Route::get('me', [AuthController::class, 'me']);
+        Route::put('settings/circulation', [LibrarySettingsController::class, 'update']);
     });
 });
 Route::middleware('auth:sanctum')->prefix('staff')->group(function () {
@@ -115,6 +125,8 @@ Route::middleware('auth:sanctum')->group(function () {
 Route::post('copies/{copy}/for-sale', [CopyStatusController::class, 'forSale']);
 Route::get('copies/{copy}/ledger', [LedgerController::class, 'copy']);
 Route::get('titles/{title}/ledger', [LedgerController::class, 'title'])->whereNumber('title');
+Route::get('locations', [LocationController::class, 'index']);
+Route::post('locations', [LocationController::class, 'store']);
     Route::post('ledger-entries/{ledgerEntry}/reverse', [CopyStatusController::class, 'reverse']);
 Route::post('copies/{copy}/move', [CopyStatusController::class, 'move']);
 Route::post('copies/{copy}/photos', [CopyPhotoController::class, 'store']);
@@ -124,12 +136,16 @@ Route::delete('copies/{copy}/photos/{photo}', [CopyPhotoController::class, 'dest
 
 Route::middleware('auth:sanctum')->group(function () {
     Route::get('my/borrowings', [BorrowingController::class, 'index']);
+    Route::post('borrowings/{borrowing}/return', ReturnBorrowingController::class);
+    Route::post('borrowings/{borrowing}/report-lost', ReportLostBorrowingController::class);
+    Route::post('borrowings/{borrowing}/found', FoundBorrowingController::class);
 });
 Route::middleware('auth:sanctum')->group(function(){
    Route::get('my/reservations', [ReservationController::class, 'index']);
 Route::get('reservations', [ReservationController::class, 'index']);
 Route::post('titles/{title}/reservations', [ReservationController::class, 'store']);
 Route::post('reservations/{reservation}/cancel', [ReservationController::class, 'cancel']);
+Route::post('reservations/{reservation}/checkout', CollectReservationController::class);
 });
 Route::post('webhooks/paymob', \App\Http\Controllers\PaymobWebhookController::class);
 Route::middleware('auth:sanctum')->group(function () {
@@ -137,4 +153,10 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('invoices/{invoice}/payments', [InvoicePaymentController::class, 'store']);
     Route::post('payments/{payment}/retry',    [InvoicePaymentController::class, 'retry']);
 Route::post('payments/{payment}/refunds', [PaymentRefundController::class, 'store']);
+});
+
+Route::middleware('auth:sanctum')->group(function () {
+
+Route::post('borrowings', CheckoutController::class);
+
 });

@@ -75,4 +75,16 @@ public function borrowings(): HasMany
 {
     return $this->hasMany(Borrowing::class);
 }
+public const SYSTEM_EMAIL = 'system@library.invalid';
+
+public static function system(): self
+{
+    return static::firstOrCreate(
+        ['email' => self::SYSTEM_EMAIL],
+        [
+            'name'     => 'System',
+            'password' => \Illuminate\Support\Facades\Hash::make(\Illuminate\Support\Str::random(64)),
+        ],
+    );
+}
 }

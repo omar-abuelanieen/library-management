@@ -22,14 +22,13 @@ class UpdateLibrarySettingsRequest extends FormRequest
      */
     public function rules(): array
     {
-        return [
-            'pickup_hours' => ['sometimes', 'integer', 'min:1', 'max:720'],
-            'max_borrow_days' => ['sometimes', 'integer', 'min:1', 'max:365'],
-            'late_fine_per_day_minor' => ['sometimes', 'integer', 'min:0'],
-            'lost_fine_amount_minor' => ['sometimes', 'integer', 'min:0'],
-            'invoice_overdue_after_days' => ['sometimes', 'integer', 'min:0', 'max:365'],
-            'overdue_balance_limit_minor' => ['sometimes', 'integer', 'min:0'],
-        ];
+       return [
+    'reservation_pickup_hours' => ['sometimes', 'integer', 'min:1', 'max:720'],
+    'late_fine_daily_rate_minor' => ['sometimes', 'integer', 'min:0'],
+    'lost_fine_amount_minor' => ['sometimes', 'integer', 'min:0'],
+    'balance_limit_minor' => ['sometimes', 'integer', 'min:0'],
+    'late_grace_days' => ['sometimes', 'integer', 'min:0', 'max:30'],
+];
     }
 }
 

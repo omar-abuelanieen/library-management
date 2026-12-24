@@ -11,6 +11,7 @@ use App\Models\Copy;
 use App\Models\Reservation;
 use App\Models\Title;
 use App\Models\User;
+use App\Settings\CirculationSettings;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\DB;
 use Throwable;
@@ -20,27 +21,24 @@ class ReservationService
     public function __construct(
         private InventoryService $inventory,
         private EligibilityService $eligibility,
-        private \Illuminate\Contracts\Config\Repository $config,
+        private CirculationSettings $settings,
     ) {}
 
     public function reserve(User $member, Title $title, User $actor): Reservation
     {
         $reservation = DB::transaction(function () use ($member, $title, $actor) {
-            // 1) قفل صف العضو: حجزين لنفس العضو في نفس اللحظة بيتسلسلوا، فمفيش تجاوز لحد الحجوزات
+            // قفل العضو عشان طلبين في نفس اللحظة ميعدوش الحد
             User::whereKey($member->id)->lockForUpdate()->firstOrFail();
 
-            // 2) نفس قواعد المنع بتاعت الكاونتر، وبترمي كل الأسباب مع بعض
             $eligibility = $this->eligibility->assertAllowed($member);
 
-            // 3) حد الحجوزات من شروط عضويته. لو الحد اتخفّض، الحجوزات الموجودة تفضل
-            // والجديدة بتتمنع لحد ما يبقى تحت الحد
             $active = Reservation::active()->where('user_id', $member->id)->count();
 
             if ($active >= $eligibility->membership->reservation_limit) {
                 throw new ConflictException('The reservation limit has been reached.', 'reservation_limit_reached');
             }
 
-            // 4) أول نسخة متاحة من الكتاب، مع قفلها
+            // أول نسخة متاحة من الكتاب، مع قفلها
             $copy = Copy::where('title_id', $title->id)
                 ->where('status', CopyStatus::Available->value)
                 ->orderBy('id')
@@ -55,7 +53,7 @@ class ReservationService
                 'user_id' => $member->id,
                 'copy_id' => $copy->id,
                 'status' => ReservationStatus::Active,
-                'expires_at' => now()->addHours($this->config->get('circulation.reservation_pickup_hours', 24)),
+                'expires_at' => now()->addHours($this->settings->reservation_pickup_hours),
             ]);
 
             $this->moveCopy($copy, CopyStatus::Reserved, LedgerEntryType::Reserved, $actor, 'Reserved online', $reservation);
@@ -74,7 +72,6 @@ class ReservationService
         return DB::transaction(function () use ($reservation, $actor) {
             $locked = Reservation::whereKey($reservation->id)->lockForUpdate()->firstOrFail();
 
-            // اتلغى أو اتستلم أو انتهى قبل كده: اللي بيوصل تاني بيشوف الحالة الحقيقية
             if ($locked->status !== ReservationStatus::Active) {
                 throw new ConflictException('Only an active reservation can be cancelled.', 'reservation_not_active');
             }
@@ -87,7 +84,7 @@ class ReservationService
         });
     }
 
-    // بتنهي كل الحجوزات اللي عدّى ميعادها. الـ scheduler هينده عليها (خطوة المهام المجدولة)
+    // بتنهي الحجوزات اللي ميعادها فات، والـ scheduler بينده عليها
     public function expireDue(?CarbonInterface $at = null, int $batch = 100): int
     {
         $at ??= now();
@@ -103,7 +100,7 @@ class ReservationService
             $progress = 0;
 
             foreach ($ids as $id) {
-                // حجز بيفشل ما بيوقفش الباقي. بيتسجّل وبيتجرّب تاني في التشغيلة الجاية
+                // حجز بيفشل ما بيوقفش الباقي
                 try {
                     if ($this->expireOne($id, $at)) {
                         $expired++;
@@ -123,14 +120,13 @@ class ReservationService
         return DB::transaction(function () use ($id, $at) {
             $reservation = Reservation::whereKey($id)->lockForUpdate()->first();
 
-            // اتقفل قبل كده (إلغاء أو استلام أو تشغيلة تانية)، أو لسه ما انتهاش: مفيش حاجة نعملها
             if (! $reservation
                 || $reservation->status !== ReservationStatus::Active
                 || $reservation->expires_at > $at) {
                 return false;
             }
 
-            // مفيش موظف في الانتهاء التلقائي. صف الـ ledger محتاج user، فبنسجّل صاحب الحجز والسبب بيقول إنه تلقائي
+            // مفيش موظف هنا، فالـ ledger بيتسجل باسم صاحب الحجز
             $member = User::withTrashed()->findOrFail($reservation->user_id);
 
             $this->release(
@@ -145,7 +141,7 @@ class ReservationService
         });
     }
 
-    // إنهاء الحجز (إلغاء أو انتهاء): الحجز بيتقفل والنسخة بترجع متاحة، في نفس الـ transaction
+    // الحجز بيتقفل والنسخة بترجع متاحة
     private function release(Reservation $locked, ReservationStatus $as, ?User $closedBy, User $ledgerActor, string $reason): void
     {
         $locked->forceFill([
@@ -159,8 +155,9 @@ class ReservationService
         $this->moveCopy($copy, CopyStatus::Available, LedgerEntryType::ReservationReleased, $ledgerActor, $reason, $locked);
     }
 
-    // المكان الوحيد اللي بينده على خدمة المخزون: لو توقيعها مختلف عندك عدّله هنا بس
+    // المكان الوحيد اللي بينده على خدمة المخزون
     private function moveCopy(Copy $copy, CopyStatus $to, LedgerEntryType $type, User $actor, string $reason, Reservation $source): void
     {
-$this->inventory->move($copy, $to, $type, $actor, $reason, $source);    }
+        $this->inventory->move($copy, $to, $type, $actor, $reason, $source);
+    }
 }

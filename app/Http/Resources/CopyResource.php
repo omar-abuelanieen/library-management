@@ -15,6 +15,7 @@ class CopyResource extends JsonResource
             'status'      => $this->status->value,
             'acquisition' => $this->acquisition->value,
             'price_minor' => $this->price_minor,
+            'location_id' => $this->location_id,
         ];
     }
 }

@@ -1,0 +1,3889 @@
+﻿===== .\app\Console\Commands\MarkLostBorrowings.php =====
+<?php
+
+namespace App\Console\Commands;
+
+use App\Services\FineService;
+use Illuminate\Console\Attributes\Description;
+use Illuminate\Console\Attributes\Signature;
+use Illuminate\Console\Command;
+
+#[Signature('borrowings:mark-lost')]
+#[Description('Mark overdue borrowings past their lost limit as lost')]
+class MarkLostBorrowings extends Command
+{
+    public function handle(FineService $fines): int
+    {
+        $count = $fines->autoMarkLost();
+
+        $this->info("Marked {$count} borrowing(s) as lost.");
+
+        return self::SUCCESS;
+    }
+}
+===== .\app\Console\Commands\ReconcileInventory.php =====
+<?php
+// app/Console/Commands/ReconcileInventory.php
+namespace App\Console\Commands;
+
+use App\Services\LedgerReconciler;
+use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Log;
+
+class ReconcileInventory extends Command
+{
+    protected $signature = 'inventory:reconcile {--limit=50 : Maximum number of mismatches listed per check}';
+
+    protected $description = 'Recalculate counts and copy statuses from the ledger and report any difference';
+
+    public function handle(LedgerReconciler $reconciler): int
+    {
+        $limit = max(1, (int) $this->option('limit'));
+
+        $checks = [
+            'Title available counts' => $reconciler->titleCounts($limit),
+            'Copy statuses' => $reconciler->copyStatuses($limit),
+        ];
+
+        $mismatches = 0;
+
+        foreach ($checks as $name => $result) {
+            $mismatches += $result['total'];
+
+            if ($result['total'] === 0) {
+                $this->info("{$name}: OK");
+
+                continue;
+            }
+
+            $this->error("{$name}: {$result['total']} mismatch(es)");
+            $this->table(array_keys($result['rows'][0]), $result['rows']);
+
+            $hidden = $result['total'] - count($result['rows']);
+
+            if ($hidden > 0) {
+                $this->line("... and {$hidden} more (raise --limit to list them)");
+            }
+        }
+
+        Log::log($mismatches === 0 ? 'info' : 'error', 'Inventory reconciliation finished', [
+            'mismatches' => $mismatches,
+            'totals' => array_map(fn ($result) => $result['total'], $checks),
+            'samples' => $mismatches === 0 ? null : array_map(fn ($result) => $result['rows'], $checks),
+        ]);
+
+        return $mismatches === 0 ? self::SUCCESS : self::FAILURE;
+    }
+}
+===== .\app\Enums\BlockReason.php =====
+<?php
+
+namespace App\Enums;
+
+enum BlockReason: string
+{
+    case NoActiveMembership = 'no_active_membership';
+    case OverdueBorrowing = 'overdue_borrowing';
+    case BorrowingLimitReached = 'borrowing_limit_reached';
+    case ReservationLimitReached = 'reservation_limit_reached';
+    case BalanceOverLimit ='balance_over_limit';
+}
+===== .\app\Enums\CopyAcquisition.php =====
+<?php
+namespace App\Enums;
+
+enum CopyAcquisition: string
+{
+    case Purchased = 'purchased';
+    case Donated = 'donated';
+}
+===== .\app\Enums\CopyStatus.php =====
+<?php
+namespace App\Enums;
+
+enum CopyStatus : String
+{
+    case Available ='available';
+    case Borrowed ='borrowed';
+    case Reserved ='reserved';
+    case Lost ='lost';
+    case Withdrawn ='withdrawn';
+    case ForSale ='for_sale';
+    case HeldForOrder ='held_for_order';
+    case Sold ='sold';
+    case Moved ='moved';
+
+
+
+public function countAsAvailable():bool
+{
+    return $this ===self::Available;
+}
+public static function availabilityChange(?self $from, self $to): int
+{
+ return (int) $to->countAsAvailable() - (int) ($from?->countAsAvailable() ?? false);
+}
+
+}
+===== .\app\Enums\FineType.php =====
+<?php
+namespace App\Enums;
+
+enum FineType: string
+{
+    case Late = 'late';
+    case Lost = 'lost';
+    case Damaged = 'damaged';
+}
+===== .\app\Enums\InvoiceEventType.php =====
+<?php
+namespace App\Enums;
+
+enum InvoiceEventType: string
+{
+    case Cancelled = 'cancelled';
+    case Void = 'void';
+}
+===== .\app\Enums\InvoiceLineType.php =====
+<?php
+namespace App\Enums;
+
+enum InvoiceLineType: string
+{
+    case Membership = 'membership';
+    case Fine = 'fine';
+    case Purchase = 'purchase';
+    case Other ='other';
+}
+===== .\app\Enums\InvoiceStatus.php =====
+<?php
+namespace App\Enums;
+
+enum InvoiceStatus: string
+{
+    case Unpaid = 'unpaid';
+    case PartiallyPaid = 'partially_paid';
+    case Paid = 'paid';
+    case Cancelled = 'cancelled';
+    case Void = 'void';
+}
+===== .\app\Enums\LedgerEntryType.php =====
+<?php
+namespace App\Enums;
+
+enum LedgerEntryType: string
+{
+    case Received = 'received';
+    case Lost = 'lost';
+    case Withdrawn = 'withdrawn';
+    case MarkedForSale = 'marked_for_sale';
+    case Reversal = 'reversal';
+    case ReservationReleased ='reservation_released';
+    case Reserved= 'resered';
+    case Moved='moved';
+    case Returned = 'returned';
+    case Found = 'found';
+    case Borrowed = 'borrowed';
+}
+===== .\app\Enums\MoneyEntryType.php =====
+<?php
+namespace App\Enums;
+
+enum MoneyEntryType: string
+{
+    case PaymentReceived = 'payment_received';
+    case RefundIssued = 'refund_issued';
+}
+===== .\app\Enums\ReservationStatus.php =====
+<?php
+
+namespace App\Enums;
+
+enum ReservationStatus: string
+{
+    case Active = 'active';
+    case Collected = 'collected';
+    case Cancelled = 'cancelled';
+    case Expired = 'expired';
+}
+===== .\app\Events\ReservationPlaced.php =====
+<?php
+namespace App\Events;
+
+class ReservationPlaced
+{
+    public function __construct(public readonly int $reservationId) {}
+}
+===== .\app\Http\Controllers\BorrowingController.php =====
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Http\Resources\BorrowingResource;
+use Illuminate\Http\Request;
+
+class BorrowingController extends Controller
+{
+    public function index(Request $request)
+    {
+        return BorrowingResource::collection(
+            $request->user()->borrowings()->with(['copy', 'fines.reversal'])->latest()->paginate(15)
+        );
+    }
+}
+===== .\app\Http\Controllers\CopyPhotoController.php =====
+<?php
+// app/Http/Controllers/CopyPhotoController.php
+namespace App\Http\Controllers;
+
+use App\Http\Requests\Copy\StoreCopyPhotoRequest;
+use App\Http\Requests\Pagination\ListCategoriesRequest;
+use App\Http\Resources\CopyPhotoResource;
+use App\Models\Copy;
+use App\Models\User;
+use App\Services\CopyPhotoService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Gate;
+
+class CopyPhotoController extends Controller
+{
+    public function __construct(private CopyPhotoService $photos) {}
+
+    public function index(ListCategoriesRequest $request, Copy $copy): AnonymousResourceCollection
+    {
+        Gate::allowIf(fn (User $user) => $user->can('inventory.view'));
+
+        return CopyPhotoResource::collection(
+            $this->photos->query($copy)->paginate($request->perPage())
+        );
+    }
+
+    public function store(StoreCopyPhotoRequest $request, Copy $copy): JsonResponse
+    {
+        $media = $this->photos->add($copy, $request->file('photo'));
+
+        return (new CopyPhotoResource($media))->response()->setStatusCode(201);
+    }
+
+    public function destroy(Copy $copy, int $photo): Response
+    {
+        Gate::allowIf(fn (User $user) => $user->can('inventory.adjust'));
+
+        $this->photos->delete($copy, $photo);
+
+        return response()->noContent();
+    }
+}
+===== .\app\Http\Controllers\CopyStatusController.php =====
+<?php
+// app/Http/Controllers/CopyStatusController.php
+namespace App\Http\Controllers;
+
+use App\Http\Requests\Copy\MarkForSaleRequest;
+use App\Http\Requests\Copy\ReasonRequest;
+use App\Http\Resources\CopyResource;
+use App\Http\Resources\LedgerEntryResource;
+use App\Models\Copy;
+use App\Models\LedgerEntry;
+use App\Services\InventoryService;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
+
+class CopyStatusController extends Controller
+{
+    public function __construct(private InventoryService $inventory) {}
+
+    public function lost(ReasonRequest $request, Copy $copy): CopyResource
+    {
+        Gate::authorize('changeStatus', $copy);
+
+        return new CopyResource(
+            $this->inventory->markLost($copy, $request->user(), $request->validated('reason'))
+        );
+    }
+
+    public function withdraw(ReasonRequest $request, Copy $copy): CopyResource
+    {
+        Gate::authorize('changeStatus', $copy);
+
+        return new CopyResource(
+            $this->inventory->markWithdrawn($copy, $request->user(), $request->validated('reason'))
+        );
+    }
+
+    public function forSale(MarkForSaleRequest $request, Copy $copy): CopyResource
+    {
+        Gate::authorize('changeStatus', $copy);
+
+        return new CopyResource($this->inventory->markForSale(
+            $copy,
+            $request->user(),
+            $request->validated('reason'),
+            $request->validated('price_minor'),
+        ));
+    }
+
+    public function reverse(ReasonRequest $request, LedgerEntry $ledgerEntry): LedgerEntryResource
+    {
+        Gate::authorize('changeStatus', $ledgerEntry->copy);
+
+        return new LedgerEntryResource(
+            $this->inventory->reverse($ledgerEntry, $request->user(), $request->validated('reason'))
+        );
+    }
+    public function move(Request $request, Copy $copy): CopyResource
+    {
+        Gate::authorize('changeStatus', $copy);
+
+        $data = $request->validate([
+            'location_id' => ['required', 'integer', 'exists:locations,id'],
+            'reason'      => ['required', 'string'],
+        ]);
+
+        $copy->location_id = $data['location_id'];
+        $copy->save();
+
+        return new CopyResource($copy->refresh());
+    }
+}
+===== .\app\Http\Controllers\InvoicePaymentController.php =====
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Enums\PaymentMethod;
+use App\Http\Requests\Payment\StorePaymentRequest;
+use App\Http\Resources\PaymentResource;
+use App\Models\Invoice;
+use App\Models\Payment;
+use App\Services\InvoiceBalance;
+use App\Services\PaymentService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
+
+class InvoicePaymentController extends Controller
+{
+    public function __construct(
+        private PaymentService $payments,
+        private InvoiceBalance $balances,
+    ) {}
+
+    public function index(Invoice $invoice): JsonResponse
+    {
+        Gate::authorize('viewPayments', $invoice);
+
+        $payments = Payment::where('invoice_id', $invoice->id)
+            ->with(['attempts', 'intents'])
+            ->orderBy('id')
+            ->get();
+
+        return response()->json([
+            'data'            => PaymentResource::collection($payments),
+            'balance_minor'   => $this->balances->for($invoice)['balance'],
+            'available_minor' => $this->payments->availableFor($invoice),
+        ]);
+    }
+
+    public function store(StorePaymentRequest $request, Invoice $invoice): JsonResponse
+    {
+        $method = PaymentMethod::from($request->validated('method'));
+
+        Gate::authorize($method === PaymentMethod::Card ? 'pay' : 'takeCash', $invoice);
+
+        $payment = $this->payments->start(
+            $invoice,
+            $request->validated('amount_minor'),
+            $method,
+            $request->user(),
+            $request->validated('idempotency_key'),
+        );
+
+        return (new PaymentResource($payment->load(['attempts', 'intents'])))
+            ->response()
+            ->setStatusCode(201);
+    }
+
+    public function retry(Request $request, Payment $payment): PaymentResource
+    {
+        $invoice = Invoice::findOrFail($payment->invoice_id);
+
+        if ($payment->method === PaymentMethod::Card) {
+            Gate::authorize('pay', $invoice);
+            $payment = $this->payments->retryOnline($payment, $request->user());
+        } else {
+            Gate::authorize('takeCash', $invoice);
+            $this->payments->retry($payment, $request->user());
+            $payment = Payment::findOrFail($payment->id);
+        }
+
+        return new PaymentResource($payment->load(['attempts', 'intents']));
+    }
+}
+===== .\app\Http\Controllers\LedgerController.php =====
+<?php
+// app/Http/Controllers/LedgerController.php
+namespace App\Http\Controllers;
+
+use App\Http\Requests\Pagination\ListCategoriesRequest;
+use App\Http\Resources\LedgerEntryResource;
+use App\Models\Copy;
+use App\Models\LedgerEntry;
+use App\Models\Title;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Support\Facades\Gate;
+
+class LedgerController extends Controller
+{
+    public function copy(ListCategoriesRequest $request, Copy $copy): AnonymousResourceCollection
+    {
+        Gate::authorize('viewLedger', $copy);
+
+        return $this->page(LedgerEntry::where('copy_id', $copy->id), $request);
+    }
+
+    public function title(ListCategoriesRequest $request, int $title): AnonymousResourceCollection
+    {
+        Gate::authorize('viewLedger', Copy::class);
+
+        $title = Title::withTrashed()->findOrFail($title);
+
+        return $this->page(LedgerEntry::where('title_id', $title->id), $request);
+    }
+
+    private function page(Builder $query, ListCategoriesRequest $request): AnonymousResourceCollection
+    {
+        return LedgerEntryResource::collection(
+            $query->with(['user', 'reversedBy'])
+                ->orderByDesc('id')
+                ->paginate($request->perPage())
+        );
+    }
+}
+===== .\app\Http\Controllers\ReservationController.php =====
+<?php
+namespace App\Http\Controllers;
+
+use App\Http\Requests\Reservation\ListReservationsRequest;
+use App\Http\Resources\ReservationResource;
+use App\Models\Reservation;
+use App\Models\Title;
+use App\Services\ReservationService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Support\Facades\Gate;
+
+class ReservationController extends Controller
+{
+    public function __construct(private ReservationService $reservations) {}
+
+    // العضو بيشوف حجوزاته بس. الموظف بيشوف الكل (وبيفلتر بالحالة أو العضو)
+    public function index(ListReservationsRequest $request): AnonymousResourceCollection
+    {
+        $user = $request->user();
+        $staff = $user->can('circulation.manage');
+
+        $reservations = Reservation::query()
+            ->with('copy.title.translations')   // eager loading: عدد الـ queries ثابت
+            ->when(! $staff, fn ($query) => $query->where('user_id', $user->id))
+            ->when($staff && $request->filled('user_id'), fn ($query) => $query->where('user_id', $request->integer('user_id')))
+            ->when($request->filled('status'), fn ($query) => $query->where('status', $request->validated('status')))
+            ->orderBy('id')
+            ->paginate($request->perPage());
+
+        return ReservationResource::collection($reservations);
+    }
+
+    public function store(Request $request, Title $title): JsonResponse
+    {
+        Gate::authorize('create', Reservation::class);
+
+        // العضو بيحجز لنفسه (المنفّذ والعضو نفس الشخص)
+        $reservation = $this->reservations->reserve($request->user(), $title, $request->user());
+
+        return (new ReservationResource($reservation))->response()->setStatusCode(201);
+    }
+
+    // POST مش DELETE: الحجز بيفضل كسجل بحالة cancelled
+    public function cancel(Request $request, Reservation $reservation): ReservationResource
+    {
+        Gate::authorize('cancel', $reservation);
+
+        return new ReservationResource($this->reservations->cancel($reservation, $request->user()));
+    }
+}
+===== .\app\Http\Controllers\TwoFactorSettingsController.php =====
+<?php
+namespace App\Http\Controllers;
+
+use App\Enums\TwoFactorChannel;
+use App\Enums\TwoFactorPurpose;
+use App\Http\Requests\Auth\PhoneRequest;
+use App\Http\Requests\Auth\ResendChallengeRequest;
+use App\Http\Requests\Auth\TwoFactorChannelRequest;
+use App\Http\Requests\Auth\VerifyTwoFactorRequest;
+use App\Http\Resources\TwoFactorChallengeResource;
+use App\Http\Resources\TwoFactorSettingsResource;
+use App\Models\TwoFactorChallenge;
+use App\Services\TwoFactorSettingsService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Http\Response;
+
+class TwoFactorSettingsController extends Controller
+{
+    public function __construct(private TwoFactorSettingsService $settings) {}
+
+    public function show(Request $request): TwoFactorSettingsResource
+    {
+        return new TwoFactorSettingsResource($request->user());
+    }
+
+    public function requestConfirmation(Request $request): JsonResponse
+    {
+        return $this->challengeResponse($this->settings->requestConfirmation($request->user()));
+    }
+
+    public function confirm(VerifyTwoFactorRequest $request): Response
+    {
+        $this->settings->confirm(
+            $request->user(),
+            $request->validated('challenge_id'),
+            $request->validated('code'),
+        );
+
+        return response()->noContent();
+    }
+
+    public function resend(ResendChallengeRequest $request): JsonResponse
+    {
+        $challenge = $this->settings->resend(
+            $request->user(),
+            $request->validated('challenge_id'),
+            TwoFactorPurpose::from($request->validated('purpose')),
+        );
+
+        return $this->challengeResponse($challenge);
+    }
+
+    public function enable(TwoFactorChannelRequest $request): TwoFactorSettingsResource
+    {
+        $user = $this->settings->enable($request->user(), TwoFactorChannel::from($request->validated('channel')));
+
+        return new TwoFactorSettingsResource($user);
+    }
+
+    public function disable(Request $request): TwoFactorSettingsResource
+    {
+        return new TwoFactorSettingsResource($this->settings->disable($request->user()));
+    }
+
+    public function changeChannel(TwoFactorChannelRequest $request): TwoFactorSettingsResource
+    {
+        $user = $this->settings->changeChannel($request->user(), TwoFactorChannel::from($request->validated('channel')));
+
+        return new TwoFactorSettingsResource($user);
+    }
+
+    public function startPhone(PhoneRequest $request): JsonResponse
+    {
+        return $this->challengeResponse(
+            $this->settings->startPhoneChange($request->user(), $request->validated('phone')),
+        );
+    }
+
+    public function verifyPhone(VerifyTwoFactorRequest $request): TwoFactorSettingsResource
+    {
+        $user = $this->settings->verifyPhone(
+            $request->user(),
+            $request->validated('challenge_id'),
+            $request->validated('code'),
+        );
+
+        return new TwoFactorSettingsResource($user);
+    }
+
+    private function challengeResponse(TwoFactorChallenge $challenge): JsonResponse
+    {
+        return response()->json(['data' => new TwoFactorChallengeResource($challenge)], 202);
+    }
+}
+===== .\app\Http\Requests\CheckOutRequest.php =====
+<?php
+
+namespace App\Http\Requests;
+
+use Illuminate\Contracts\Validation\ValidationRule;
+use Illuminate\Foundation\Http\FormRequest;
+
+class CheckOutRequest extends FormRequest
+{
+    /**
+     * Determine if the user is authorized to make this request.
+     */
+    public function authorize(): bool
+    {
+        return true;
+    }
+
+    /**
+     * Get the validation rules that apply to the request.
+     *
+     * @return array<string, ValidationRule|array<mixed>|string>
+     */
+    public function rules(): array
+    {
+        return [
+            'user_id' => ['required', 'integer', 'exists:users,id'],
+            'copy_id' => ['required', 'integer', 'exists:copies,id'],
+        ];
+    }
+}
+   
+===== .\app\Http\Requests\Copy\StoreCopyPhotoRequest.php =====
+<?php
+// app/Http/Requests/Copy/StoreCopyPhotoRequest.php
+namespace App\Http\Requests\Copy;
+
+use Illuminate\Foundation\Http\FormRequest;
+
+class StoreCopyPhotoRequest extends FormRequest
+{
+    public function authorize(): bool
+    {
+        return $this->user()->can('inventory.adjust');
+    }
+
+    public function rules(): array
+    {
+        return [
+            'photo' => [
+                'required', 'file',
+                'mimes:jpg,jpeg,png,webp',
+                'max:5120',                  
+                'dimensions:min_width=200,min_height=200,max_width=6000,max_height=6000',
+            ],
+        ];
+    }
+}
+===== .\app\Http\Requests\Reservation\ListReservationsRequest.php =====
+<?php
+// app/Http/Requests/Reservation/ListReservationsRequest.php
+namespace App\Http\Requests\Reservation;
+
+use App\Enums\ReservationStatus;
+use App\Http\Requests\Pagination\ListCategoriesRequest;
+use Illuminate\Validation\Rule;
+
+class ListReservationsRequest extends ListCategoriesRequest
+{
+    public function rules(): array
+    {
+        return array_merge(parent::rules(), [
+            'status' => ['sometimes', Rule::enum(ReservationStatus::class)],
+            'user_id' => ['sometimes', 'integer', 'min:1'],   // للموظف بس، والعضو بيتجاهله
+        ]);
+    }
+}
+===== .\app\Http\Requests\ReturnBorrowingRequest.php =====
+<?php
+
+namespace App\Http\Requests;
+
+use Illuminate\Contracts\Validation\ValidationRule;
+use Illuminate\Foundation\Http\FormRequest;
+
+class ReturnBorrowingRequest extends FormRequest
+{
+    /**
+     * Determine if the user is authorized to make this request.
+     */
+    public function authorize(): bool
+    {
+        return true;
+    }
+
+    /**
+     * Get the validation rules that apply to the request.
+     *
+     * @return array<string, ValidationRule|array<mixed>|string>
+     */
+    public function rules(): array
+    {
+       return [
+    'is_damaged' => ['required', 'boolean'],
+    'damage_amount_minor' => ['required_if_accepted:is_damaged', 'integer', 'min:1'],
+    'damage_reason' => ['required_if_accepted:is_damaged', 'string', 'max:255'],
+    'photos' => ['sometimes', 'array', 'max:10'],
+    'photos.*' => ['image', 'max:5120'],
+];
+    }
+}
+===== .\app\Http\Requests\StoreReservationRequest.php =====
+<?php
+
+namespace App\Http\Requests;
+
+use Illuminate\Foundation\Http\FormRequest;
+
+class StoreReservationRequest extends FormRequest
+{
+    public function authorize(): bool
+    {
+        return true;
+    }
+
+    public function rules(): array
+    {
+        return [
+            'copy_id' => ['required', 'integer', 'exists:copies,id'],
+        ];
+    }
+}
+===== .\app\Http\Requests\UpdateLibrarySettingsRequest.php =====
+<?php
+
+namespace App\Http\Requests;
+
+use Illuminate\Contracts\Validation\ValidationRule;
+use Illuminate\Foundation\Http\FormRequest;
+
+class UpdateLibrarySettingsRequest extends FormRequest
+{
+    /**
+     * Determine if the user is authorized to make this request.
+     */
+    public function authorize(): bool
+    {
+        return true;
+    }
+
+    /**
+     * Get the validation rules that apply to the request.
+     *
+     * @return array<string, ValidationRule|array<mixed>|string>
+     */
+    public function rules(): array
+    {
+        return [
+            'pickup_hours' => ['sometimes', 'integer', 'min:1', 'max:720'],
+            'max_borrow_days' => ['sometimes', 'integer', 'min:1', 'max:365'],
+            'late_fine_per_day_minor' => ['sometimes', 'integer', 'min:0'],
+            'lost_fine_amount_minor' => ['sometimes', 'integer', 'min:0'],
+            'invoice_overdue_after_days' => ['sometimes', 'integer', 'min:0', 'max:365'],
+            'overdue_balance_limit_minor' => ['sometimes', 'integer', 'min:0'],
+        ];
+    }
+}
+
+===== .\app\Http\Resources\BorrowingResource.php =====
+<?php
+
+namespace App\Http\Resources;
+
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\JsonResource;
+
+class BorrowingResource extends JsonResource
+{
+    /**
+     * Transform the resource into an array.
+     *
+     * @return array<string, mixed>
+     */
+    public function toArray(Request $request): array
+    {
+        return [
+            'id' => $this->id,
+            'user_id' => $this->user_id,
+            'copy_id' => $this->copies_id,
+            'barcode' => $this->whenLoaded('copy', fn () => $this->copy->barcode),
+            'borrowed_at' => $this->borrowed_at?->toIso8601String(),
+            'due_at' => $this->due_at?->toIso8601String(),
+            'returned_at' => $this->returned_at?->toIso8601String(),
+            'lost_at' => $this->lost_at?->toIso8601String(),
+            'is_overdue' => ! $this->returned_at && ! $this->lost_at && $this->due_at->isPast(),
+            'fines' => FineResource::collection($this->whenLoaded('fines')),
+        ];
+    }
+}
+===== .\app\Http\Resources\CopyPhotoResource.php =====
+<?php
+// app/Http/Resources/CopyPhotoResource.php
+namespace App\Http\Resources;
+
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\JsonResource;
+
+class CopyPhotoResource extends JsonResource
+{
+    public function toArray(Request $request): array
+    {
+        return [
+            'id' => $this->id,
+            'url' => $this->getUrl(),
+            'file_name' => $this->file_name,
+            'mime_type' => $this->mime_type,
+            'size' => $this->size,
+            'position' => $this->order_column,
+            'created_at' => $this->created_at?->toIso8601String(),
+        ];
+    }
+}
+===== .\app\Http\Resources\CopyResource.php =====
+<?php
+namespace App\Http\Resources;
+
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\JsonResource;
+
+class CopyResource extends JsonResource
+{
+    public function toArray(Request $request): array
+    {
+        return [
+            'id'          => $this->id,
+            'title_id'    => $this->title_id,
+            'barcode'     => $this->barcode,
+            'status'      => $this->status->value,
+            'acquisition' => $this->acquisition->value,
+            'price_minor' => $this->price_minor,
+        ];
+    }
+}
+===== .\app\Http\Resources\FineResource.php =====
+<?php
+
+namespace App\Http\Resources;
+
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\JsonResource;
+
+class FineResource extends JsonResource
+{
+    /**
+     * Transform the resource into an array.
+     *
+     * @return array<string, mixed>
+     */
+    public function toArray(Request $request): array
+    {
+      return [
+    'id' => $this->id,
+    'type' => $this->type->value,
+    'reason' => $this->reason,
+    'amount_minor' => $this->amount_minor,
+    'is_reversed' => $this->whenLoaded('reversal', fn () => $this->reversal !== null),
+    'created_at' => $this->created_at?->toIso8601String(),
+];
+}
+}
+===== .\app\Http\Resources\LedgerEntryResource.php =====
+<?php
+namespace App\Http\Resources;
+
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\JsonResource;
+
+class LedgerEntryResource extends JsonResource
+{
+    public function toArray(Request $request): array
+    {
+        return [
+            'id'                => $this->id,
+            'type'              => $this->type->value,
+            'copy_id'           => $this->copy_id,
+            'title_id'          => $this->title_id,
+            'status_before'     => $this->status_before?->value,
+            'status_after'      => $this->status_after->value,
+            'available_delta'   => $this->available_delta,
+            'available_after'   => $this->available_after,
+            'reason'            => $this->reason,
+            'user'              => $this->whenLoaded('user', fn () => [
+                'id'   => $this->user->id,
+                'name' => $this->user->name,
+            ]),
+            'source'            => $this->source_type
+                ? ['type' => class_basename($this->source_type), 'id' => $this->source_id]
+                : null,
+            'reverses_entry_id' => $this->reverses_entry_id,
+            'reversed_by'       => $this->whenLoaded('reversedBy', fn () => $this->reversedBy?->id),
+            'created_at'        => $this->created_at?->toIso8601String(),
+        ];
+    }
+}
+===== .\app\Http\Resources\LibrarySettingsResource.php =====
+<?php
+
+namespace App\Http\Resources;
+
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\JsonResource;
+
+class LibrarySettingsResource extends JsonResource
+{
+    /**
+     * Transform the resource into an array.
+     *
+     * @return array<string, mixed>
+     */
+    public function toArray(Request $request): array
+    {
+return $this->resource->toArray();    }
+}
+===== .\app\Http\Resources\ReservationResource.php =====
+<?php
+
+namespace App\Http\Resources;
+
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\JsonResource;
+
+class ReservationResource extends JsonResource
+{
+    public function toArray(Request $request): array
+    {
+        return [
+            'id' => $this->id,
+            'user_id' => $this->user_id,
+            'copy_id' => $this->copies_id,
+            'barcode' => $this->whenLoaded('copy', fn () => $this->copy->barcode),
+            'status' => $this->status->value,
+            'expires_at' => $this->expires_at?->toIso8601String(),
+            'collected_at' => $this->collected_at?->toIso8601String(),
+        ];
+    }
+}
+===== .\app\Http\Resources\TwoFactorSettingsResource.php =====
+<?php
+namespace App\Http\Resources;
+
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\JsonResource;
+use Illuminate\Support\Str;
+
+class TwoFactorSettingsResource extends JsonResource
+{
+    public function toArray(Request $request): array
+    {
+        return [
+            'enabled' => $this->two_factor_enabled,
+            'channel' => $this->two_factor_channel?->value,
+            'phone' => $this->phone ? Str::mask($this->phone, '*', 3, -3) : null,
+            'phone_verified' => $this->phone_verified_at !== null,
+        ];
+    }
+}
+===== .\app\Http\Resources\UserResource.php =====
+<?php
+
+namespace App\Http\Resources;
+
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\JsonResource;
+
+class UserResource extends JsonResource
+{
+    /**
+     * Transform the resource into an array.
+     *
+     * @return array<string, mixed>
+     */
+    public function toArray(Request $request): array
+    {
+          return [
+            'id' => $this->id,
+            'name' => $this->name,
+            'email' => $this->email,
+            'locale' => $this->locale,
+            'roles' => $this->getRoleNames(),
+        ];
+    }
+    }
+
+===== .\app\Models\Borrowing.php =====
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\MorphMany;
+
+class Borrowing extends Model
+{
+    protected $fillable = [
+        'user_id', 'copies_id', 'reservation_id', 'checked_out_by', 'returned_to',
+        'borrowed_at', 'due_at', 'lost_after_at', 'lost_at', 'returned_at',
+        'due_soon_notified_at', 'overdue_notified_at',
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'borrowed_at' => 'datetime',
+            'due_at' => 'datetime',
+            'lost_after_at' => 'datetime',
+            'lost_at' => 'datetime',
+            'returned_at' => 'datetime',
+            'due_soon_notified_at' => 'datetime',
+            'overdue_notified_at' => 'datetime',
+        ];
+    }
+
+    public function scopeOpen(Builder $query): Builder
+    {
+        return $query->whereNull('returned_at');
+    }
+
+    public function scopeOverdue(Builder $query): Builder
+    {
+        return $query->whereNull('returned_at')->where('due_at', '<', now());
+    }
+
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class);
+    }
+
+    public function copy(): BelongsTo
+    {
+        return $this->belongsTo(Copy::class, 'copies_id');
+    }
+
+    public function reservation(): BelongsTo
+    {
+        return $this->belongsTo(Reservation::class);
+    }
+
+    public function fines(): MorphMany
+    {
+        return $this->morphMany(Fine::class, 'source');
+    }
+}
+===== .\app\Models\Copy.php =====
+<?php
+namespace App\Models;
+
+use App\Enums\CopyAcquisition;
+use App\Enums\CopyStatus;
+use Spatie\MediaLibrary\HasMedia;
+use Spatie\MediaLibrary\InteractsWithMedia;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+
+class Copy extends Model implements HasMedia
+{
+    use InteractsWithMedia;
+
+    public const PHOTOS = 'condition_photos';
+    public const MAX_PHOTOS = 10;
+
+    public function registerMediaCollections(): void
+    {
+        $this->addMediaCollection(self::PHOTOS);
+    }
+    protected $fillable = ['title_id', 'barcode', 'acquisition', 'purchase_order_line_id', 'unit_number'];
+
+    protected function casts(): array
+    {
+        return [
+            'status' => CopyStatus::class,
+            'acquisition' => CopyAcquisition::class,
+        ];
+    }
+
+    public function title(): BelongsTo
+    {
+        return $this->belongsTo(Title::class)->withTrashed();
+    }
+
+    public function purchaseOrderLine(): BelongsTo
+    {
+        return $this->belongsTo(PurchaseOrderLine::class);
+    }
+
+    public function ledgerEntries(): HasMany
+    {
+        return $this->hasMany(LedgerEntry::class);
+    }
+    public function reservations(): HasMany
+{
+    return $this->hasMany(Reservation::class, 'copies_id');
+}
+
+public function borrowings(): HasMany
+{
+    return $this->hasMany(Borrowing::class, 'copies_id');
+}
+}
+===== .\app\Models\Fine.php =====
+<?php
+namespace App\Models;
+
+use App\Enums\FineType;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\MorphTo;
+use Illuminate\Database\Eloquent\Relations\HasOne;
+
+class Fine extends Model
+{
+    const UPDATED_AT = null;
+
+    protected $fillable = ['user_id', 'type', 'amount_minor', 'reason', 'source_type', 'source_id', 'created_by'];
+
+    protected function casts(): array
+    {
+        return [
+            'type'         => FineType::class,
+            'amount_minor' => 'integer',
+        ];
+    }
+
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class);
+    }
+
+    public function source(): MorphTo
+    {
+        return $this->morphTo();
+    }
+    public function reversal(): HasOne
+    {
+        return $this->hasOne(FineReversal::class);
+    }
+}
+===== .\app\Models\FineReversal.php =====
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+class FineReversal extends Model
+{
+    const UPDATED_AT = null;
+
+    protected $fillable = ['fine_id', 'reason', 'created_by'];
+
+    public function fine(): BelongsTo
+    {
+        return $this->belongsTo(Fine::class);
+    }
+}
+===== .\app\Models\Invoice.php =====
+<?php
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
+
+class Invoice extends Model
+{
+    const UPDATED_AT = null;
+
+    protected $fillable = ['number', 'user_id', 'currency', 'created_by'];
+
+
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class);
+    }
+
+    public function lines(): HasMany
+    {
+        return $this->hasMany(InvoiceLine::class);
+    }
+
+    public function adjustments(): HasMany
+    {
+        return $this->hasMany(InvoiceAdjustment::class);
+    }
+
+    public function payments(): HasMany
+    {
+        return $this->hasMany(Payment::class);
+    }
+
+    public function event(): HasOne
+    {
+        return $this->hasOne(InvoiceEvent::class);
+    }
+}
+===== .\app\Models\InvoiceAdjustment.php =====
+<?php
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+class InvoiceAdjustment extends Model
+{
+    const UPDATED_AT = null;
+
+    protected $fillable = ['invoice_id', 'amount_minor', 'reason', 'user_id'];
+
+    protected function casts(): array
+    {
+        return ['amount_minor' => 'integer'];
+    }
+
+    public function invoice(): BelongsTo
+    {
+        return $this->belongsTo(Invoice::class);
+    }
+
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class);
+    }
+}
+===== .\app\Models\InvoiceEvent.php =====
+<?php
+namespace App\Models;
+
+use App\Enums\InvoiceEventType;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+class InvoiceEvent extends Model
+{
+    const UPDATED_AT = null;
+
+    protected $fillable = ['invoice_id', 'type', 'reason', 'user_id'];
+
+    protected function casts(): array
+    {
+        return ['type' => InvoiceEventType::class];
+    }
+
+    public function invoice(): BelongsTo
+    {
+        return $this->belongsTo(Invoice::class);
+    }
+
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class);
+    }
+}
+===== .\app\Models\InvoiceLine.php =====
+<?php
+namespace App\Models;
+
+use App\Enums\InvoiceLineType;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+class InvoiceLine extends Model
+{
+    const UPDATED_AT = null;
+
+    protected $fillable = [
+        'invoice_id', 'type', 'description', 'quantity', 'unit_amount_minor',
+        'amount_minor', 'fine_id', 'membership_plan_id', 'terms',
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'type'              => InvoiceLineType::class,
+            'terms'             => 'array',
+            'quantity'          => 'integer',
+            'unit_amount_minor' => 'integer',
+            'amount_minor'      => 'integer',
+        ];
+    }
+
+    public function invoice(): BelongsTo
+    {
+        return $this->belongsTo(Invoice::class);
+    }
+
+    public function fine(): BelongsTo
+    {
+        return $this->belongsTo(Fine::class);
+    }
+
+    public function membershipPlan(): BelongsTo
+    {
+        return $this->belongsTo(MembershipPlan::class)->withTrashed();
+    }
+}
+===== .\app\Models\LedgerEntry.php =====
+<?php
+namespace App\Models;
+
+use App\Enums\CopyStatus;
+use App\Enums\LedgerEntryType;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Database\Eloquent\Relations\MorphTo;
+
+class LedgerEntry extends Model
+{
+    const UPDATED_AT = null;
+
+    protected $guarded = [];
+
+    protected function casts(): array
+    {
+        return [
+            'type' => LedgerEntryType::class,
+            'status_before' => CopyStatus::class,
+            'status_after' => CopyStatus::class,
+            'available_delta' => 'integer',
+            'available_after' => 'integer',
+        ];
+    }
+
+    public function copy(): BelongsTo
+    {
+        return $this->belongsTo(Copy::class);
+    }
+
+    public function title(): BelongsTo
+    {
+        return $this->belongsTo(Title::class)->withTrashed();
+    }
+
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class)->withTrashed();
+    }
+
+    public function source(): MorphTo
+    {
+        return $this->morphTo();
+    }
+
+    public function reverses(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'reverses_entry_id');
+    }
+
+    public function reversedBy(): HasOne
+    {
+        return $this->hasOne(self::class, 'reverses_entry_id');
+    }
+}
+===== .\app\Models\Membership.php =====
+<?php
+namespace App\Models;
+
+use Carbon\CarbonInterface;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+class Membership extends Model
+{
+    const UPDATED_AT = null;
+
+    protected $fillable = [
+        'user_id', 'membership_plan_id', 'invoice_id', 'plan_name', 'fee_minor',
+        'duration_days', 'borrowing_limit', 'reservation_limit', 'borrow_days',
+        'starts_at', 'expires_at','lost_after_days'
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'starts_at'            => 'datetime',
+            'expires_at'           => 'datetime',
+            'expiring_notified_at' => 'datetime',
+            'expired_notified_at'  => 'datetime',
+            'fee_minor'            => 'integer',
+        ];
+    }
+
+    public function scopeActive(Builder $query, ?CarbonInterface $at = null): Builder
+    {
+        $at ??= now();
+
+        return $query->where('starts_at', '<=', $at)->where('expires_at', '>', $at);
+    }
+
+    public function scopeExpired(Builder $query, ?CarbonInterface $at = null): Builder
+    {
+        return $query->where('expires_at', '<=', $at ?? now());
+    }
+
+    public function isActive(?CarbonInterface $at = null): bool
+    {
+        $at ??= now();
+
+        return $this->starts_at <= $at && $this->expires_at > $at;
+    }
+
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class);
+    }
+
+    public function plan(): BelongsTo
+    {
+        return $this->belongsTo(MembershipPlan::class, 'membership_plan_id')->withTrashed();
+    }
+
+    public function invoice(): BelongsTo
+    {
+        return $this->belongsTo(Invoice::class);
+    }
+    public function lostAfterDays(): int
+{
+    return $this->lost_after_days ?? $this->plan->lost_after_days;
+}
+}
+===== .\app\Models\MembershipPlan.php =====
+<?php
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\SoftDeletes;
+
+class MembershipPlan extends Model
+{
+    use SoftDeletes;
+
+    protected $fillable = [
+        'name', 'fee_minor', 'duration_days', 'borrowing_limit',
+        'reservation_limit', 'borrow_days', 'is_active','lost_after_days'
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'fee_minor' => 'integer',
+            'is_active' => 'boolean',
+        ];
+    }
+}
+===== .\app\Models\MoneyLedgerEntry.php =====
+<?php
+namespace App\Models;
+
+use App\Enums\MoneyEntryType;
+use App\Enums\PaymentMethod;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+class MoneyLedgerEntry extends Model
+{
+    const UPDATED_AT = null;
+
+    protected $fillable = [
+        'type', 'method', 'amount_minor', 'invoice_id', 'payment_id',
+        'payment_attempt_id', 'refund_id', 'cash_session_id', 'user_id',
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'type'         => MoneyEntryType::class,
+            'method'       => PaymentMethod::class,
+            'amount_minor' => 'integer',
+        ];
+    }
+
+    public function invoice(): BelongsTo
+    {
+        return $this->belongsTo(Invoice::class);
+    }
+
+    public function payment(): BelongsTo
+    {
+        return $this->belongsTo(Payment::class);
+    }
+
+    public function cashSession(): BelongsTo
+    {
+        return $this->belongsTo(CashSession::class);
+    }
+}
+===== .\app\Models\Reservation.php =====
+<?php
+
+namespace App\Models;
+
+use App\Enums\ReservationStatus;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasOne;
+
+class Reservation extends Model
+{
+    protected $fillable = [
+        'user_id', 'copy_id', 'status', 'expires_at', 'collected_at',
+        'cancelled_at', 'cancelled_by', 'expired_at', 'expiring_notified_at',
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'status' => ReservationStatus::class,
+            'expires_at' => 'datetime',
+            'collected_at' => 'datetime',
+            'cancelled_at' => 'datetime',
+            'expired_at' => 'datetime',
+            'expiring_notified_at' => 'datetime',
+            'closed_at' => 'datetime',
+        ];
+    }
+
+    public function scopeActive(Builder $query): Builder
+    {
+        return $query->where('status', ReservationStatus::Active);
+    }
+
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class);
+    }
+
+    public function copy(): BelongsTo
+    {
+        return $this->belongsTo(Copy::class, 'copy_id');
+    }
+
+    public function borrowing(): HasOne
+    {
+        return $this->hasOne(Borrowing::class);
+    }
+}
+===== .\app\Models\User.php =====
+<?php
+
+namespace App\Models;
+
+// use Illuminate\Contracts\Auth\MustVerifyEmail;
+use Database\Factories\UserFactory;
+use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Attributes\Hidden;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Foundation\Auth\User as Authenticatable;
+use Illuminate\Notifications\Notifiable;
+use App\Enums\TwoFactorChannel;
+use Laravel\Sanctum\HasApiTokens;
+
+use Illuminate\Database\Eloquent\SoftDeletes;
+use Spatie\Permission\Traits\HasRoles;
+
+#[Fillable(['name', 'email', 'password', 'locale'])]
+#[Hidden(['password', 'remember_token'])]
+class User extends Authenticatable
+{
+    /** @use HasFactory<UserFactory> */
+      use HasApiTokens, HasFactory, Notifiable, HasRoles,SoftDeletes;
+
+
+    /**
+     * Get the attributes that should be cast.
+     *
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return [
+            'email_verified_at' => 'datetime',
+            'password' => 'hashed',
+            'phone_verified_at' => 'datetime',
+        'two_factor_enabled' => 'boolean',
+        'two_factor_channel' => TwoFactorChannel::class,
+        ];
+    }
+    public function preferredLocale():?string{
+        return $this->locale;
+    }
+public function memberships(): HasMany
+{
+    return $this->hasMany(Membership::class);
+}
+
+public function invoices(): HasMany
+{
+    return $this->hasMany(Invoice::class);
+}
+
+public function fines(): HasMany
+{
+    return $this->hasMany(Fine::class);
+}
+
+public function cashSessions(): HasMany
+{
+    return $this->hasMany(CashSession::class);
+}
+
+public function activeMembership(): ?Membership
+{
+    return $this->memberships()->active()->orderByDesc('expires_at')->first();
+}
+public function reservations(): HasMany
+{
+    return $this->hasMany(Reservation::class);
+}
+
+public function borrowings(): HasMany
+{
+    return $this->hasMany(Borrowing::class);
+}
+public const SYSTEM_EMAIL = 'system@library.invalid';
+
+public static function system(): self
+{
+    return static::firstOrCreate(
+        ['email' => self::SYSTEM_EMAIL],
+        [
+            'name'     => 'System',
+            'password' => \Illuminate\Support\Facades\Hash::make(\Illuminate\Support\Str::random(64)),
+        ],
+    );
+}
+}
+===== .\app\Policies\CopyPolicy.php =====
+<?php
+namespace App\Policies;
+
+use App\Models\Copy;
+use App\Models\User;
+
+class CopyPolicy
+{
+    public function changeStatus(User $user, Copy $copy): bool
+    {
+        return $user->isStaff();
+    }
+    public function viewLedger(User $user, ?Copy $copy = null): bool
+{
+    return $user->isStaff();
+}
+}
+===== .\app\Policies\InvoicePolicy.php =====
+<?php
+
+namespace App\Policies;
+
+use App\Models\Invoice;
+use App\Models\User;
+
+class InvoicePolicy
+{
+    public function pay(User $user, Invoice $invoice): bool
+    {
+        return (int) $invoice->user_id === (int) $user->id;
+    }
+
+    public function takeCash(User $user, Invoice $invoice): bool
+    {
+        return $user->hasAnyRole(['librarian', 'admin']);
+    }
+
+    public function viewPayments(User $user, Invoice $invoice): bool
+    {
+        return $this->pay($user, $invoice) || $this->takeCash($user, $invoice);
+    }
+}
+===== .\app\Policies\ReservationPolicy.php =====
+<?php
+// app/Policies/ReservationPolicy.php
+namespace App\Policies;
+
+use App\Models\Reservation;
+use App\Models\User;
+
+class ReservationPolicy
+{
+    // أي يوزر مسجّل يقدر يحاول. المنع الحقيقي (عضوية، رصيد، تأخير) في EligibilityService
+    public function create(User $user): bool
+    {
+        return true;
+    }
+
+    // صاحب الحجز أو الموظف
+    public function cancel(User $user, Reservation $reservation): bool
+    {
+        return $reservation->user_id === $user->id || $user->can('circulation.manage');
+    }
+}
+===== .\app\Policies\UserPolicy.php =====
+<?php
+
+namespace App\Policies;
+
+use App\Enums\Role;
+use App\Models\User;
+
+class UserPolicy
+{
+    // بيتنادى بالدور المطلوب: Admin ولا Librarian
+    public function create(User $actor, Role $role): bool
+    {
+        return match ($role) {
+            Role::Admin => $actor->can('admins.manage'),
+            Role::Librarian => $actor->can('librarians.manage'),
+            default => false,
+        };
+    }
+
+    // الـ Admin يمسح Librarian بس
+    public function delete(User $actor, User $target): bool
+    {
+        return $target->hasRole(Role::Librarian->value)
+            && $actor->can('librarians.manage');
+    }
+}
+===== .\app\Services\BorrowingEligibilityService.php =====
+<?php
+
+namespace App\Services;
+
+use App\Enums\BlockReason;
+use App\Models\User;
+
+class BorrowingEligibilityService
+{
+    /** @return BlockReason[] */
+    public function forBorrowing(User $user): array
+    {
+        $reasons = $this->generalReasons($user);
+        $membership = $user->activeMembership();
+
+        if ($membership) {
+            $out = $user->borrowings()->open()->whereNull('lost_at')->count();
+
+            if ($out >= $membership->borrowing_limit) {
+                $reasons[] = BlockReason::BorrowingLimitReached;
+            }
+        }
+
+        return $reasons;
+    }
+
+    /** @return BlockReason[] */
+    public function forReservation(User $user): array
+    {
+        $reasons = $this->generalReasons($user);
+        $membership = $user->activeMembership();
+
+        if ($membership) {
+            $held = $user->reservations()->active()->where('expires_at', '>', now())->count();
+
+            if ($held >= $membership->reservation_limit) {
+                $reasons[] = BlockReason::ReservationLimitReached;
+            }
+        }
+
+        return $reasons;
+    }
+
+    /** @return BlockReason[] */
+    private function generalReasons(User $user): array
+    {
+        $reasons = [];
+
+        if (! $user->activeMembership()) {
+            $reasons[] = BlockReason::NoActiveMembership;
+        }
+
+        if ($user->borrowings()->overdue()->whereNull('lost_at')->exists()) {
+            $reasons[] = BlockReason::OverdueBorrowing;
+        }
+
+        return $reasons;
+    }
+}
+===== .\app\Services\BorrowingService.php =====
+<?php
+
+namespace App\Services;
+
+use App\Enums\CopyStatus;
+use App\Enums\LedgerEntryType;
+use App\Enums\ReservationStatus;
+use App\Exceptions\ConflictException;
+use App\Models\Borrowing;
+use App\Models\Copy;
+use App\Models\Membership;
+use App\Models\Reservation;
+use App\Models\User;
+use App\Support\Eligibility;
+use Illuminate\Support\Facades\DB;
+
+class BorrowingService
+{
+    public function __construct(
+        private readonly EligibilityService $eligibility,
+        private readonly InventoryService $inventory,
+    ) {}
+
+    /** استعارة مباشرة من المكتبة: النسخة لازم تكون متاحة */
+    public function checkoutDirect(User $member, Copy $copy, User $staff): Borrowing
+    {
+        return DB::transaction(function () use ($member, $copy, $staff) {
+            User::whereKey($member->id)->lockForUpdate()->firstOrFail();
+
+            $eligibility = $this->assertCanBorrow($member);
+
+            $locked = Copy::whereKey($copy->id)->lockForUpdate()->firstOrFail();
+
+            if ($locked->status !== CopyStatus::Available) {
+                throw new ConflictException('This copy is not available.', 'copy_not_available');
+            }
+
+            return $this->open($member, $locked, $staff, $eligibility->membership, null);
+        });
+    }
+
+    /** استلام حجز أونلاين: النسخة محجوزة للعضو */
+    public function checkoutReservation(Reservation $reservation, User $staff): Borrowing
+    {
+        return DB::transaction(function () use ($reservation, $staff) {
+            $memberId = Reservation::whereKey($reservation->id)->value('user_id');
+            $member = User::whereKey($memberId)->lockForUpdate()->firstOrFail();
+            $res = Reservation::whereKey($reservation->id)->lockForUpdate()->firstOrFail();
+
+            if ($res->status !== ReservationStatus::Active) {
+                throw new ConflictException('Only an active reservation can be collected.', 'reservation_not_active');
+            }
+            if ($res->expires_at->lte(now())) {
+                throw new ConflictException('This reservation has expired.', 'reservation_expired');
+            }
+
+            $eligibility = $this->assertCanBorrow($member);
+
+            $copy = Copy::whereKey($res->copy_id)->lockForUpdate()->firstOrFail();
+
+            if ($copy->status !== CopyStatus::Reserved) {
+                throw new ConflictException('The reserved copy is not in a reserved state.', 'copy_invalid_status');
+            }
+
+            $borrowing = $this->open($member, $copy, $staff, $eligibility->membership, $res);
+
+            // ASSUMPTION: الحجز المستلَم بيتقفل زي الملغي والمنتهي
+            $res->forceFill([
+                'status'       => ReservationStatus::Collected,
+                'collected_at' => now(),
+                'closed_at'    => now(),
+                'closed_by'    => $staff->id,
+            ])->save();
+
+            return $borrowing;
+        });
+    }
+
+    private function assertCanBorrow(User $member): Eligibility
+    {
+        $eligibility = $this->eligibility->assertAllowed($member);
+
+        $out = Borrowing::open()->whereNull('lost_at')->where('user_id', $member->id)->count();
+
+        if ($out >= $eligibility->membership->borrowing_limit) {
+            throw new ConflictException('The borrowing limit has been reached.', 'borrowing_limit_reached');
+        }
+
+        return $eligibility;
+    }
+
+    private function open(User $member, Copy $copy, User $staff, Membership $membership, ?Reservation $reservation): Borrowing
+    {
+        $now = now();
+        $due = $now->copy()->addDays($membership->borrow_days);
+
+        $borrowing = Borrowing::create([
+            'user_id'        => $member->id,
+            'copies_id'      => $copy->id,
+            'reservation_id' => $reservation?->id,
+            'checked_out_by' => $staff->id,
+            'borrowed_at'    => $now,
+            'due_at'         => $due,
+            'lost_after_at'  => $due->copy()->addDays($membership->lost_after_days),
+        ]);
+
+        $this->inventory->move($copy, CopyStatus::Borrowed, LedgerEntryType::Borrowed, $staff, 'Checked out', $borrowing);
+
+        return $borrowing;
+    }
+}
+===== .\app\Services\CopyPhotoService.php =====
+<?php
+// app/Services/CopyPhotoService.php
+namespace App\Services;
+
+use App\Exceptions\ConflictException;
+use App\Models\Copy;
+use Illuminate\Database\Eloquent\Relations\MorphMany;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Spatie\MediaLibrary\MediaCollections\Models\Media;
+
+class CopyPhotoService
+{
+    // عدّل الـ namespace والـ ميثود حسب ImageStore بتاعك (الافتراض: add($model, $file, $collection): Media)
+    public function __construct(private ImageStore $images) {}
+
+    public function query(Copy $copy): MorphMany
+    {
+        return $copy->media()
+            ->where('collection_name', Copy::PHOTOS)
+            ->orderBy('order_column')
+            ->orderBy('id');
+    }
+
+    public function add(Copy $copy, UploadedFile $file): Media
+    {
+        return DB::transaction(function () use ($copy, $file) {
+            Copy::whereKey($copy->id)->lockForUpdate()->firstOrFail();
+
+            if ($this->query($copy)->count() >= Copy::MAX_PHOTOS) {
+                throw new ConflictException('A copy cannot have more than '.Copy::MAX_PHOTOS.' photos.', 'photo_limit_reached');
+            }
+
+            return call_user_func([$this->images, 'add'], $copy, $file, Copy::PHOTOS);
+        });
+    }
+
+    public function delete(Copy $copy, int $photoId): void
+    {
+        $media = $this->query($copy)->findOrFail($photoId);
+
+        $media->delete();   // medialibrary بيمسح ملفات الصورة مع صفها
+    }
+}
+===== .\app\Services\FineBillingService.php =====
+<?php
+
+namespace App\Services;
+
+use App\Models\Fine;
+use App\Models\Invoice;
+use App\Models\User;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+final class FineBillingService
+{
+    public function __construct(private readonly InvoiceService $invoices) {}
+
+    /** يفوتر كل غرامات العضو اللي لسه مفوترة ومش ملغية، في فاتورة واحدة. null لو مفيش. */
+    public function invoiceOutstanding(User $member, User $by): ?Invoice
+    {
+        return DB::transaction(function () use ($member, $by) {
+            $fines = Fine::query()
+                ->where('user_id', $member->id)
+                ->where('amount_minor', '>', 0)
+                ->whereNotIn('id', DB::table('invoice_lines')->whereNotNull('fine_id')->select('fine_id'))
+                ->whereNotIn('id', DB::table('fine_reversals')->select('fine_id'))
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+
+            if ($fines->isEmpty()) {
+                return null;
+            }
+
+            $lines = $fines->map(function (Fine $f) {
+                $type = $f->type instanceof \BackedEnum ? $f->type->value : (string) $f->type;
+
+                return [
+                    'type'              => 'fine',
+                    'description'       => Str::limit(ucfirst($type).' fine: '.$f->reason, 250),
+                    'quantity'          => 1,
+                    'unit_amount_minor' => $f->amount_minor,
+                    'fine_id'           => $f->id,
+                ];
+            })->all();
+
+            return $this->invoices->issue($member, $lines, $by);
+        });
+    }
+}
+===== .\app\Services\FineCalculator.php =====
+<?php
+
+namespace App\Services;
+
+use Carbon\CarbonInterface;
+
+final class FineCalculator
+{
+    public function lateDays(CarbonInterface $dueAt, CarbonInterface $until, int $graceDays = 0): int
+    {
+        if ($until->getTimestamp() <= $dueAt->copy()->addDays($graceDays)->getTimestamp()) {
+            return 0;
+        }
+
+        return (int) ceil(($until->getTimestamp() - $dueAt->getTimestamp()) / 86400);
+    }
+
+    public function lostAmount(?int $copyPriceMinor, int $defaultMinor): int
+    {
+        return ($copyPriceMinor !== null && $copyPriceMinor > 0) ? $copyPriceMinor : $defaultMinor;
+    }
+
+    public function lateAmount(int $days, int $ratePerDayMinor, int $lostAmountMinor): int
+    {
+        return min($days * $ratePerDayMinor, $lostAmountMinor);
+    }
+
+    public function refundOnFound(int $lostAmountMinor, int $lateAmountMinor): int
+    {
+        return max(0, $lostAmountMinor - $lateAmountMinor);
+    }
+}
+===== .\app\Services\FineService.php =====
+<?php
+
+namespace App\Services;
+
+use App\Enums\CopyStatus;
+use App\Enums\LedgerEntryType;
+use App\Models\Borrowing;
+use App\Models\Copy;
+use App\Models\Fine;
+use App\Models\User;
+use App\Settings\CirculationSettings;
+use DomainException;
+use Illuminate\Support\Facades\DB;
+
+final class FineService
+{
+    public const SOURCE = 'borrowing';
+    public const LATE = 'late';
+    public const LOST = 'lost';
+
+    public function __construct(
+        private readonly FineCalculator $calc,
+        private readonly CirculationSettings $settings,
+        private readonly InventoryService $inventory,
+    ) {}
+
+    public function returnBook(Borrowing $borrowing, User $by): Borrowing
+    {
+        return DB::transaction(function () use ($borrowing, $by) {
+            $b = $this->lock($borrowing);
+            $now = now();
+
+            if ($b->returned_at !== null) {
+                throw new DomainException('This borrowing was already returned.');
+            }
+            if ($b->lost_at !== null) {
+                throw new DomainException('This borrowing is marked lost. Use the found flow.');
+            }
+
+            if ($now->greaterThanOrEqualTo($b->lost_after_at)) {
+                $this->createFine($b, self::LOST, $this->lostAmount($b), 'Book not returned within the allowed period.', $by);
+                $b->lost_at = $now;
+                $this->moveCopy($b, CopyStatus::Lost, LedgerEntryType::Lost, $by, 'Not returned within the allowed period.');
+            } else {
+                $days = $this->calc->lateDays($b->due_at, $now, $this->settings->late_grace_days);
+                if ($days > 0) {
+                    $amount = $this->calc->lateAmount($days, $this->settings->late_fine_daily_rate_minor, $this->lostAmount($b));
+                    $this->createFine($b, self::LATE, $amount, "Returned {$days} day(s) late.", $by);
+                }
+                $this->moveCopy($b, CopyStatus::Available, LedgerEntryType::Returned, $by, 'Returned.');
+            }
+
+            $b->returned_at = $now;
+            $b->returned_to = $by->id;
+            $b->save();
+
+            return $b;
+        });
+    }
+
+    public function reportLost(Borrowing $borrowing, User $by): Borrowing
+    {
+        return DB::transaction(function () use ($borrowing, $by) {
+            $b = $this->lock($borrowing);
+
+            if ($b->returned_at !== null || $b->lost_at !== null) {
+                throw new DomainException('This borrowing is not open.');
+            }
+
+            $this->createFine($b, self::LOST, $this->lostAmount($b), 'Reported lost.', $by);
+            $b->lost_at = now();
+            $b->save();
+            $this->moveCopy($b, CopyStatus::Lost, LedgerEntryType::Lost, $by, 'Reported lost.');
+
+            return $b;
+        });
+    }
+
+    public function autoMarkLost(): int
+    {
+        $system = User::system();
+
+        $ids = Borrowing::query()
+            ->whereNull('returned_at')->whereNull('lost_at')
+            ->where('lost_after_at', '<=', now())
+            ->pluck('id');
+
+        $count = 0;
+        foreach ($ids as $id) {
+            DB::transaction(function () use ($id, $system, &$count) {
+                $b = Borrowing::whereKey($id)->lockForUpdate()->first();
+                if (! $b || $b->returned_at !== null || $b->lost_at !== null) {
+                    return;
+                }
+                $this->createFine($b, self::LOST, $this->lostAmount($b), 'Not returned within the allowed period.', $system);
+                $b->lost_at = now();
+                $b->save();
+                $this->moveCopy($b, CopyStatus::Lost, LedgerEntryType::Lost, $system, 'Not returned within the allowed period.');
+                $count++;
+            });
+        }
+
+        return $count;
+    }
+
+    private function lock(Borrowing $borrowing): Borrowing
+    {
+        return Borrowing::query()->whereKey($borrowing->id)->lockForUpdate()->firstOrFail();
+    }
+
+    private function lostAmount(Borrowing $b): int
+    {
+        $price = Copy::whereKey($b->copies_id)->value('price_minor');
+
+        return $this->calc->lostAmount(
+            $price !== null ? (int) $price : null,
+            $this->settings->lost_fine_amount_minor,
+        );
+    }
+
+   private function createFine(Borrowing $b, string $type, int $amount, string $reason, User $by): Fine
+{
+    return Fine::firstOrCreate(
+        ['source_type' => $b->getMorphClass(), 'source_id' => $b->id, 'type' => $type],
+        ['user_id' => $b->user_id, 'amount_minor' => $amount, 'reason' => $reason, 'created_by' => $by->id],
+    );
+}
+
+    private function moveCopy(Borrowing $b, CopyStatus $to, LedgerEntryType $type, User $by, string $reason): void
+    {
+        $copy = Copy::findOrFail($b->copies_id);
+
+        if ($copy->status === $to) {
+            return;
+        }
+
+        $this->inventory->move($copy, $to, $type, $by, $reason, $b);
+    }
+}
+===== .\app\Services\InventoryService.php =====
+<?php
+namespace App\Services;
+
+use App\Enums\CopyAcquisition;
+use App\Enums\CopyStatus;
+use App\Enums\LedgerEntryType;
+use App\Models\Copy;
+use App\Models\LedgerEntry;
+use App\Models\Title;
+use App\Models\User;
+use App\Exceptions\ConflictException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Database\Eloquent\Model;
+
+class InventoryService
+{
+    /**
+     * بيعمل نسخة جديدة متاحة ويكتب لها سطر ledger.
+     * لازم تتنادى جوه transaction.
+     */
+    public function addCopy(array $attributes, User $user, Model $source): Copy
+    {
+        $copy = new Copy($attributes);
+        $copy->acquisition = $attributes['acquisition'] ?? CopyAcquisition::Purchased;
+        $copy->status = CopyStatus::Available;
+        $copy->save();
+
+        // الباركود من الـ id: فريد ومقروء
+        $copy->barcode = 'LIB-'.str_pad((string) $copy->id, 8, '0', STR_PAD_LEFT);
+        $copy->save();
+
+        $this->apply($copy, null, CopyStatus::Available, LedgerEntryType::Received, $user, $source);
+
+        return $copy;
+    }
+
+    /**
+     * الميثود الوحيدة اللي بتلمس عدد التايتل وبتكتب في الـ ledger.
+     * بتتنادى من addCopy دلوقتي، ومن تغيير الحالات (lost, withdrawn...) في الخطوة 5.
+     */
+   private function apply(
+    Copy $copy,
+    ?CopyStatus $from,
+    CopyStatus $to,
+    LedgerEntryType $type,
+    User $user,
+    ?Model $source = null,
+    ?string $reason = null,
+    ?LedgerEntry $reverses = null,
+): LedgerEntry {
+    if (DB::transactionLevel() === 0) {
+        throw new \LogicException('InventoryService::apply must run inside a database transaction.');
+    }
+
+    // 1) قفل التايتل
+    $title = Title::withTrashed()->whereKey($copy->title_id)->lockForUpdate()->firstOrFail();
+
+    // 2) الفرق في المتاح
+    $delta = CopyStatus::availabilityChange($from, $to);
+
+    if ($delta !== 0) {
+        $title->increment('available_copies_count', $delta);
+    }
+
+    // 3) حالة النسخة نفسها
+    $copy->status = $to;
+    $copy->save();
+
+    // 4) سطر الـ ledger
+    return LedgerEntry::create([
+        'type'              => $type,
+        'copy_id'           => $copy->id,
+        'title_id'          => $copy->title_id,
+        'status_before'     => $from,
+        'status_after'      => $to,
+        'available_delta'   => $delta,
+        'available_after'   => $title->available_copies_count,
+        'user_id'           => $user->id,
+        'reason'            => $reason,
+        'source_type'       => $source?->getMorphClass(),
+        'source_id'         => $source?->getKey(),
+        'reverses_entry_id' => $reverses?->id,
+    ]);
+}
+public function markLost(Copy $copy, User $user, string $reason): Copy
+{
+    return $this->change($copy, [CopyStatus::Available], CopyStatus::Lost, LedgerEntryType::Lost, $user, $reason);
+}
+
+public function markWithdrawn(Copy $copy, User $user, string $reason): Copy
+{
+    return $this->change($copy, [CopyStatus::Available], CopyStatus::Withdrawn, LedgerEntryType::Withdrawn, $user, $reason);
+}
+
+private function change(
+    Copy $copy,
+    array $allowedFrom,
+    CopyStatus $to,
+    LedgerEntryType $type,
+    User $user,
+    string $reason,
+): Copy {
+    return DB::transaction(function () use ($copy, $allowedFrom, $to, $type, $user, $reason) {
+        $locked = $this->lockCopy($copy);
+
+        if (! in_array($locked->status, $allowedFrom, true)) {
+            throw new ConflictException(
+                "A {$locked->status->value} copy cannot be changed to {$to->value}.",
+                'copy_invalid_status',
+            );
+        }
+
+        $this->apply($locked, $locked->status, $to, $type, $user, null, $reason);
+
+        return $locked;
+    });
+}
+public function move(
+    Copy $copy,
+    CopyStatus $to,
+    LedgerEntryType $type,
+    User $actor,
+    ?string $reason = null,
+    ?Model $source = null,
+): Copy {
+    return DB::transaction(function () use ($copy, $to, $type, $actor, $reason, $source) {
+        $locked = $this->lockCopy($copy);
+
+        if ($locked->status === $to) {
+            throw new ConflictException(
+                "The copy is already {$to->value}.",
+                'copy_invalid_status',
+            );
+        }
+
+        $this->apply($locked, $locked->status, $to, $type, $actor, $source, $reason);
+
+        return $locked;
+    });
+}
+public function markForSale(Copy $copy, User $user, string $reason, int $priceMinor): Copy
+{
+    return DB::transaction(function () use ($copy, $user, $reason, $priceMinor) {
+        $locked = $this->lockCopy($copy);
+
+        $eligible = $locked->status === CopyStatus::Withdrawn
+            || ($locked->acquisition === CopyAcquisition::Donated
+                && $locked->status === CopyStatus::Available);
+
+        if (! $eligible) {
+            throw new ConflictException(
+                'Only a withdrawn or donated copy can be marked for sale.',
+                'copy_not_sellable',
+            );
+        }
+
+        $locked->price_minor = $priceMinor;
+
+        $this->apply(
+            $locked, $locked->status, CopyStatus::ForSale,
+            LedgerEntryType::MarkedForSale, $user, null, $reason,
+        );
+
+        return $locked;
+    });
+}
+
+public function relocate(Copy $copy, int $locationId, User $user, string $reason): Copy{
+    return DB::transaction(function () use ($copy, $locationId, $user, $reason) {
+        $locked = $this->lockCopy($copy);
+
+        if (! in_array($locked->status, [CopyStatus::Available, CopyStatus::Withdrawn], true)) {
+            throw new ConflictException(
+                "A {$locked->status->value} copy cannot be moved.",
+                'copy_invalid_status',
+            );
+        }
+
+        $locked->location_id = $locationId;
+
+        $this->apply(
+            $locked, $locked->status, $locked->status,
+            LedgerEntryType::Moved, $user, null, $reason,
+        );
+
+        return $locked;
+    });
+}
+public function reverse(LedgerEntry $entry, User $user, string $reason): LedgerEntry
+{
+    return DB::transaction(function () use ($entry, $user, $reason) {
+        // 1) قفل النسخة الأول (نفس ترتيب القفل في باقي العمليات: النسخة ثم التايتل)
+        $locked = Copy::whereKey($entry->copy_id)->lockForUpdate()->firstOrFail();
+
+        // 2) قراءة الحركة من الداتابيز بعد القفل
+        $entry = LedgerEntry::findOrFail($entry->id);
+
+        $reversible = [
+            LedgerEntryType::Lost,
+            LedgerEntryType::Withdrawn,
+            LedgerEntryType::MarkedForSale,
+        ];
+
+        if (! in_array($entry->type, $reversible, true) || $entry->status_before === null) {
+            throw new ConflictException('This ledger entry cannot be reversed.', 'ledger_entry_not_reversible');
+        }
+
+        // 3) اتعكست قبل كده؟
+        if (LedgerEntry::where('reverses_entry_id', $entry->id)->exists()) {
+            throw new ConflictException('This ledger entry was already reversed.', 'ledger_entry_already_reversed');
+        }
+
+        // 4) النسخة لسه في الحالة اللي الحركة وصلتلها؟
+        if ($locked->status !== $entry->status_after) {
+            throw new ConflictException(
+                'The copy status changed after this entry, so it cannot be reversed.',
+                'copy_status_changed',
+            );
+        }
+
+        // 5) لو كانت للبيع، السعر يتشال
+        if ($entry->type === LedgerEntryType::MarkedForSale) {
+            $locked->price_minor = null;
+        }
+
+        // 6) نفس apply: بترجّع الحالة وتصلّح العدد وتكتب سطر reversal
+        return $this->apply(
+            $locked,
+            $locked->status,            // from: الحالة الحالية
+            $entry->status_before,      // to: الحالة قبل الحركة القديمة
+            LedgerEntryType::Reversal,
+            $user,
+            null,
+            $reason,
+            $entry,                     // بيتسجل في reverses_entry_id
+        );
+    });
+}
+
+private function lockCopy(Copy $copy): Copy
+{
+    return Copy::whereKey($copy->id)->lockForUpdate()->firstOrFail();
+}
+}
+===== .\app\Services\InvoiceBalance.php =====
+<?php
+// app/Services/InvoiceBalance.php
+namespace App\Services;
+
+use App\Enums\InvoiceEventType;
+use App\Enums\InvoiceStatus;
+use App\Models\Invoice;
+use App\Models\InvoiceEvent;
+use Illuminate\Support\Facades\DB;
+
+class InvoiceBalance
+{
+    /** @return array{total: int, paid: int, refunded: int, balance: int, status: InvoiceStatus} */
+    public function for(Invoice $invoice): array
+    {
+        return $this->forMany([$invoice->id])[$invoice->id];
+    }
+
+    /**
+     * @param  array<int, int>  $ids
+     * @return array<int, array{total: int, paid: int, refunded: int, balance: int, status: InvoiceStatus}>
+     */
+    public function forMany(array $ids): array
+    {
+        if ($ids === []) {
+            return [];
+        }
+
+        $lines = DB::table('invoice_lines')
+            ->whereIn('invoice_id', $ids)
+            ->groupBy('invoice_id')
+            ->selectRaw('invoice_id, SUM(amount_minor) AS total')
+            ->pluck('total', 'invoice_id');
+
+        $adjustments = DB::table('invoice_adjustments')
+            ->whereIn('invoice_id', $ids)
+            ->groupBy('invoice_id')
+            ->selectRaw('invoice_id, SUM(amount_minor) AS total')
+            ->pluck('total', 'invoice_id');
+
+        $paid = DB::table('payments AS p')
+            ->join('payment_attempts AS a', 'a.payment_id', '=', 'p.id')
+            ->where('a.outcome', 'succeeded')
+            ->whereIn('p.invoice_id', $ids)
+            ->groupBy('p.invoice_id')
+            ->selectRaw('p.invoice_id, SUM(p.amount_minor) AS total')
+            ->pluck('total', 'invoice_id');
+
+        $refunded = DB::table('refunds AS r')
+            ->join('payments AS p', 'p.id', '=', 'r.payment_id')
+            ->where('r.outcome', 'succeeded')
+            ->whereIn('p.invoice_id', $ids)
+            ->groupBy('p.invoice_id')
+            ->selectRaw('p.invoice_id, SUM(r.amount_minor) AS total')
+            ->pluck('total', 'invoice_id');
+
+        $events = InvoiceEvent::whereIn('invoice_id', $ids)->get()->keyBy('invoice_id');
+
+        $result = [];
+
+        foreach ($ids as $id) {
+            $total    = (int) ($lines[$id] ?? 0) + (int) ($adjustments[$id] ?? 0);
+            $paidSum  = (int) ($paid[$id] ?? 0);
+            $refSum   = (int) ($refunded[$id] ?? 0);
+            $balance  = $total - $paidSum + $refSum;
+
+            $result[$id] = [
+                'total'    => $total,
+                'paid'     => $paidSum,
+                'refunded' => $refSum,
+                'balance'  => $balance,
+                'status'   => $this->status($events[$id]->type ?? null, $balance, $paidSum - $refSum),
+            ];
+        }
+
+        return $result;
+    }
+
+    private function status(?InvoiceEventType $event, int $balance, int $netPaid): InvoiceStatus
+    {
+        return match (true) {
+            $event === InvoiceEventType::Cancelled => InvoiceStatus::Cancelled,
+            $event === InvoiceEventType::Void      => InvoiceStatus::Void,
+            $balance=== 0                         => InvoiceStatus::Paid,
+            $netPaid > 0                           => InvoiceStatus::PartiallyPaid,
+            default                                => InvoiceStatus::Unpaid,
+        };
+    }
+}
+===== .\app\Services\InvoiceLifecycleService.php =====
+<?php
+// app/Services/InvoiceLifecycleService.php
+namespace App\Services;
+
+use App\Enums\InvoiceEventType;
+use App\Enums\InvoiceStatus;
+use App\Exceptions\ConflictException;
+use App\Models\Invoice;
+use App\Models\InvoiceAdjustment;
+use App\Models\InvoiceEvent;
+use App\Models\Membership;
+use App\Models\User;
+use Illuminate\Support\Facades\DB;
+use InvalidArgumentException;
+
+class InvoiceLifecycleService
+{
+    public function __construct(private InvoiceBalance $balances) {}
+
+    public function adjust(Invoice $invoice, int $amountMinor, string $reason, User $by): InvoiceAdjustment
+    {
+        if ($amountMinor === 0) {
+            throw new InvalidArgumentException('An adjustment cannot be zero.');
+        }
+
+        return DB::transaction(function () use ($invoice, $amountMinor, $reason, $by) {
+            $locked = $this->lock($invoice);
+            $state  = $this->balances->for($locked);
+
+            if (! in_array($state['status'], [InvoiceStatus::Unpaid, InvoiceStatus::PartiallyPaid], true)) {
+                throw new ConflictException(
+                    "An invoice that is {$state['status']->value} cannot be adjusted.",
+                    'invoice_not_adjustable',
+                );
+            }
+
+            if ($state['total'] + $amountMinor <= 0) {
+                throw new ConflictException(
+                    'An adjustment cannot bring the invoice total to zero or below. Cancel the invoice instead.',
+                    'adjustment_zero_total',
+                );
+            }
+
+            if ($state['balance'] + $amountMinor < 0) {
+                throw new ConflictException('The adjustment would leave the invoice overpaid.', 'adjustment_overpays');
+            }
+
+            return InvoiceAdjustment::create([
+                'invoice_id'   => $locked->id,
+                'amount_minor' => $amountMinor,
+                'reason'       => $reason,
+                'user_id'      => $by->id,
+            ]);
+        });
+    }
+
+    public function cancel(Invoice $invoice, string $reason, User $by): InvoiceEvent
+    {
+        return DB::transaction(function () use ($invoice, $reason, $by) {
+            $locked = $this->lock($invoice);
+            $state  = $this->balances->for($locked);
+
+            $this->assertStillOpen($state['status']);
+
+            if ($state['paid'] > 0) {
+                throw new ConflictException(
+                    'An invoice with payments cannot be cancelled.',
+                    'invoice_has_payments',
+                );
+            }
+
+            return $this->record($locked, InvoiceEventType::Cancelled, $reason, $by);
+        });
+    }
+
+    public function void(Invoice $invoice, string $reason, User $by): InvoiceEvent
+    {
+        return DB::transaction(function () use ($invoice, $reason, $by) {
+            $locked = $this->lock($invoice);
+            $state  = $this->balances->for($locked);
+
+            $this->assertStillOpen($state['status']);
+
+            if ($state['paid'] - $state['refunded'] !== 0) {
+                throw new ConflictException(
+                    'Refund the money paid on this invoice before voiding it.',
+                    'invoice_has_money_held',
+                );
+            }
+
+            if (Membership::where('invoice_id', $locked->id)->exists()) {
+                throw new ConflictException(
+                    'An invoice that created a membership cannot be voided.',
+                    'invoice_has_membership',
+                );
+            }
+
+            return $this->record($locked, InvoiceEventType::Void, $reason, $by);
+        });
+    }
+
+    private function lock(Invoice $invoice): Invoice
+    {
+        return Invoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
+    }
+
+    private function assertStillOpen(InvoiceStatus $status): void
+    {
+        if (in_array($status, [InvoiceStatus::Cancelled, InvoiceStatus::Void], true)) {
+            throw new ConflictException('This invoice is already closed.', 'invoice_already_closed');
+        }
+    }
+
+    private function record(Invoice $invoice, InvoiceEventType $type, string $reason, User $by): InvoiceEvent
+    {
+        return InvoiceEvent::create([
+            'invoice_id' => $invoice->id,
+            'type'       => $type,
+            'reason'     => $reason,
+            'user_id'    => $by->id,
+        ]);
+    }
+}
+===== .\app\Services\InvoiceService.php =====
+<?php
+namespace App\Services;
+
+use App\Models\Invoice;
+use App\Models\User;
+use Illuminate\Support\Facades\DB;
+use InvalidArgumentException;
+
+class InvoiceService
+{
+    /**
+     * @param  array<int,
+     */
+    public function issue(User $member, array $lines, User $by): Invoice
+    {
+        if ($lines === []) {
+            throw new InvalidArgumentException('An invoice needs at least one line.');
+        }
+
+        $prepared = array_map(function (array $line) {
+            $quantity = $line['quantity'] ?? 1;
+            $line['quantity'] = $quantity;
+
+            return $line;
+        }, $lines);
+
+        foreach ($prepared as &$line) {
+            $line['amount_minor'] = $line['quantity'] * $line['unit_amount_minor'];
+        }
+        unset($line);
+
+        if (array_sum(array_column($prepared, 'amount_minor')) <= 0) {
+            throw new InvalidArgumentException('An invoice total must be greater than zero.');
+        }
+
+        return DB::transaction(function () use ($member, $prepared, $by) {
+            $invoice = Invoice::create([
+                'number'     => $this->nextNumber(),
+                'user_id'    => $member->id,
+                'currency'   => config('money.currency'),
+                'created_by' => $by->id,
+            ]);
+
+            $invoice->lines()->createMany($prepared);
+
+            return $invoice;
+        });
+    }
+
+    private function nextNumber(): int
+    {
+        $row = DB::table('number_sequences')
+            ->where('name', 'invoices')
+            ->lockForUpdate()
+            ->first();
+
+        $next = $row->value + 1;
+
+        DB::table('number_sequences')->where('name', 'invoices')->update(['value' => $next]);
+
+        return $next;
+    }
+}
+===== .\app\Services\LedgerReconciler.php =====
+<?php
+// app/Services/LedgerReconciler.php
+namespace App\Services;
+
+use Illuminate\Support\Facades\DB;
+
+class LedgerReconciler
+{
+    // عدد المتاح المخزّن على الكتاب مقابل مجموع حركات الـ ledger للكتاب
+    // (الكتاب اللي مالوش حركات مجموعه 0)
+    private const TITLE_COUNTS = <<<'SQL'
+        SELECT t.id AS title_id, t.available_copies_count AS stored, COALESCE(l.total, 0) AS expected
+        FROM titles t
+        LEFT JOIN (
+            SELECT title_id, SUM(available_delta) AS total
+            FROM ledger_entries
+            GROUP BY title_id
+        ) l ON l.title_id = t.id
+        WHERE t.available_copies_count <> COALESCE(l.total, 0)
+    SQL;
+    private const COPY_STATUSES = <<<'SQL'
+        SELECT c.id AS copy_id, c.status AS stored, e.status_after AS expected
+        FROM copies c
+        LEFT JOIN ledger_entries e ON e.id = (SELECT MAX(id) FROM ledger_entries WHERE copy_id = c.id)
+        WHERE e.id IS NULL OR c.status <> e.status_after
+    SQL;
+
+    public function titleCounts(int $limit): array
+    {
+        return $this->run(self::TITLE_COUNTS, 'title_id', $limit);
+    }
+
+    public function copyStatuses(int $limit): array
+    {
+        return $this->run(self::COPY_STATUSES, 'copy_id', $limit);
+    }
+
+    private function run(string $sql, string $orderBy, int $limit): array
+    {
+        $total = (int) DB::scalar("SELECT COUNT(*) FROM ({$sql}) mismatches");
+
+        $rows = $total === 0
+            ? []
+            : DB::select("{$sql} ORDER BY {$orderBy} LIMIT ?", [$limit]);
+
+        return [
+            'total' => $total,
+            'rows' => array_map(fn ($row) => (array) $row, $rows),
+        ];
+    }
+}
+===== .\app\Services\ReservationService.php =====
+<?php
+// app/Services/ReservationService.php
+namespace App\Services;
+
+use App\Enums\CopyStatus;
+use App\Enums\LedgerEntryType;
+use App\Enums\ReservationStatus;
+use App\Events\ReservationPlaced;
+use App\Exceptions\ConflictException;
+use App\Models\Copy;
+use App\Models\Reservation;
+use App\Models\Title;
+use App\Models\User;
+use Carbon\CarbonInterface;
+use Illuminate\Support\Facades\DB;
+use Throwable;
+
+class ReservationService
+{
+    public function __construct(
+        private InventoryService $inventory,
+        private EligibilityService $eligibility,
+        private \Illuminate\Contracts\Config\Repository $config,
+    ) {}
+
+    public function reserve(User $member, Title $title, User $actor): Reservation
+    {
+        $reservation = DB::transaction(function () use ($member, $title, $actor) {
+            // 1) قفل صف العضو: حجزين لنفس العضو في نفس اللحظة بيتسلسلوا، فمفيش تجاوز لحد الحجوزات
+            User::whereKey($member->id)->lockForUpdate()->firstOrFail();
+
+            // 2) نفس قواعد المنع بتاعت الكاونتر، وبترمي كل الأسباب مع بعض
+            $eligibility = $this->eligibility->assertAllowed($member);
+
+            // 3) حد الحجوزات من شروط عضويته. لو الحد اتخفّض، الحجوزات الموجودة تفضل
+            // والجديدة بتتمنع لحد ما يبقى تحت الحد
+            $active = Reservation::active()->where('user_id', $member->id)->count();
+
+            if ($active >= $eligibility->membership->reservation_limit) {
+                throw new ConflictException('The reservation limit has been reached.', 'reservation_limit_reached');
+            }
+
+            // 4) أول نسخة متاحة من الكتاب، مع قفلها
+            $copy = Copy::where('title_id', $title->id)
+                ->where('status', CopyStatus::Available->value)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->first();
+
+            if (! $copy) {
+                throw new ConflictException('No copy of this title is available.', 'no_copy_available');
+            }
+
+            $reservation = Reservation::create([
+                'user_id' => $member->id,
+                'copy_id' => $copy->id,
+                'status' => ReservationStatus::Active,
+                'expires_at' => now()->addHours($this->config->get('circulation.reservation_pickup_hours', 24)),
+            ]);
+
+            $this->moveCopy($copy, CopyStatus::Reserved, LedgerEntryType::Reserved, $actor, 'Reserved online', $reservation);
+
+            return $reservation;
+        });
+
+        // بعد الـ commit: الـ listener ميشتغلش على حجز اتعمله rollback
+        event(new ReservationPlaced($reservation->id));
+
+        return $reservation->load('copy.title.translations');
+    }
+
+    public function cancel(Reservation $reservation, User $actor): Reservation
+    {
+        return DB::transaction(function () use ($reservation, $actor) {
+            $locked = Reservation::whereKey($reservation->id)->lockForUpdate()->firstOrFail();
+
+            // اتلغى أو اتستلم أو انتهى قبل كده: اللي بيوصل تاني بيشوف الحالة الحقيقية
+            if ($locked->status !== ReservationStatus::Active) {
+                throw new ConflictException('Only an active reservation can be cancelled.', 'reservation_not_active');
+            }
+
+            $reason = $actor->id === $locked->user_id ? 'Reservation cancelled by the member' : 'Reservation cancelled by staff';
+
+            $this->release($locked, ReservationStatus::Cancelled, $actor, $actor, $reason);
+
+            return $locked->load('copy.title.translations');
+        });
+    }
+
+    // بتنهي كل الحجوزات اللي عدّى ميعادها. الـ scheduler هينده عليها (خطوة المهام المجدولة)
+    public function expireDue(?CarbonInterface $at = null, int $batch = 100): int
+    {
+        $at ??= now();
+        $expired = 0;
+
+        do {
+            $ids = Reservation::active()
+                ->where('expires_at', '<=', $at)
+                ->orderBy('id')
+                ->limit($batch)
+                ->pluck('id');
+
+            $progress = 0;
+
+            foreach ($ids as $id) {
+                // حجز بيفشل ما بيوقفش الباقي. بيتسجّل وبيتجرّب تاني في التشغيلة الجاية
+                try {
+                    if ($this->expireOne($id, $at)) {
+                        $expired++;
+                        $progress++;
+                    }
+                } catch (Throwable $e) {
+                    report($e);
+                }
+            }
+        } while ($ids->count() === $batch && $progress > 0);
+
+        return $expired;
+    }
+
+    private function expireOne(int $id, CarbonInterface $at): bool
+    {
+        return DB::transaction(function () use ($id, $at) {
+            $reservation = Reservation::whereKey($id)->lockForUpdate()->first();
+
+            // اتقفل قبل كده (إلغاء أو استلام أو تشغيلة تانية)، أو لسه ما انتهاش: مفيش حاجة نعملها
+            if (! $reservation
+                || $reservation->status !== ReservationStatus::Active
+                || $reservation->expires_at > $at) {
+                return false;
+            }
+
+            // مفيش موظف في الانتهاء التلقائي. صف الـ ledger محتاج user، فبنسجّل صاحب الحجز والسبب بيقول إنه تلقائي
+            $member = User::withTrashed()->findOrFail($reservation->user_id);
+
+            $this->release(
+                $reservation,
+                ReservationStatus::Expired,
+                null,
+                $member,
+                'Reservation expired: not collected by the deadline',
+            );
+
+            return true;
+        });
+    }
+
+    // إنهاء الحجز (إلغاء أو انتهاء): الحجز بيتقفل والنسخة بترجع متاحة، في نفس الـ transaction
+    private function release(Reservation $locked, ReservationStatus $as, ?User $closedBy, User $ledgerActor, string $reason): void
+    {
+        $locked->forceFill([
+            'status' => $as,
+            'closed_at' => now(),
+            'closed_by' => $closedBy?->id,
+        ])->save();
+
+        $copy = Copy::whereKey($locked->copy_id)->lockForUpdate()->firstOrFail();
+
+        $this->moveCopy($copy, CopyStatus::Available, LedgerEntryType::ReservationReleased, $ledgerActor, $reason, $locked);
+    }
+
+    // المكان الوحيد اللي بينده على خدمة المخزون: لو توقيعها مختلف عندك عدّله هنا بس
+    private function moveCopy(Copy $copy, CopyStatus $to, LedgerEntryType $type, User $actor, string $reason, Reservation $source): void
+    {
+$this->inventory->move($copy, $to, $type, $actor, $reason, $source);    }
+}
+===== .\app\Services\TwoFactorSettingsService.php =====
+<?php
+// app/Services/TwoFactorSettingsService.php
+namespace App\Services;
+
+use App\Enums\TwoFactorChannel;
+use App\Enums\TwoFactorPurpose;
+use App\Exceptions\ConfirmationRequiredException;
+use App\Exceptions\ConflictException;
+use App\Models\TwoFactorChallenge;
+use App\Models\User;
+use Illuminate\Support\Carbon;
+use Illuminate\Validation\ValidationException;
+
+class TwoFactorSettingsService
+{
+    public function __construct(private OtpService $otp) {}
+
+    // --- التأكيد قبل التعديل ---
+
+    public function requestConfirmation(User $user): TwoFactorChallenge
+    {
+        return $this->otp->issueOnUserChannel($user, TwoFactorPurpose::Confirmation);
+    }
+
+    public function confirm(User $user, string $challengeId, string $code): void
+    {
+        // $user بيتمرر كـ actor: مستحيل تأكد challenge بتاع يوزر تاني
+        $this->otp->verify($challengeId, $code, TwoFactorPurpose::Confirmation, $user);
+
+        // التأكيد على التوكن الحالي بس، فأي توكن تاني (أو جديد) لسه محتاج تأكيد
+        $token = $user->currentAccessToken();
+
+        if ($token instanceof \Illuminate\Database\Eloquent\Model) {
+            $token->forceFill(['confirmed_at' => now()])->save();
+        }
+    }
+
+    public function resend(User $user, string $challengeId, TwoFactorPurpose $purpose): TwoFactorChallenge
+    {
+        return $this->otp->resend($challengeId, $purpose, $user);
+    }
+
+    // --- إعدادات الـ 2FA (كلها محتاجة تأكيد) ---
+
+    public function enable(User $user, TwoFactorChannel $channel): User
+    {
+        $this->assertConfirmed($user);
+        $this->assertChannelAvailable($user, $channel);
+
+        $user->update(['two_factor_enabled' => true, 'two_factor_channel' => $channel]);
+
+        return $user;
+    }
+
+    public function disable(User $user): User
+    {
+        $this->assertConfirmed($user);
+
+        $user->update(['two_factor_enabled' => false, 'two_factor_channel' => null]);
+
+        return $user;
+    }
+
+    public function changeChannel(User $user, TwoFactorChannel $channel): User
+    {
+        $this->assertConfirmed($user);
+
+        if (! $user->two_factor_enabled) {
+            throw new ConflictException('Two-factor authentication is not enabled.', 'two_factor_disabled');
+        }
+
+        $this->assertChannelAvailable($user, $channel);
+
+        $user->update(['two_factor_channel' => $channel]);
+
+        return $user;
+    }
+
+    // --- التليفون ---
+
+    // الرقم الجديد مش بيتحفظ على اليوزر غير بعد ما كوده يتأكد
+    public function startPhoneChange(User $user, string $phone): TwoFactorChallenge
+    {
+        $this->assertConfirmed($user);
+
+        return $this->otp->issue($user, TwoFactorPurpose::Phone, TwoFactorChannel::Sms, $phone);
+    }
+
+    public function verifyPhone(User $user, string $challengeId, string $code): User
+    {
+        $challenge = $this->otp->verify($challengeId, $code, TwoFactorPurpose::Phone, $user);
+
+        $user->update(['phone' => $challenge->destination, 'phone_verified_at' => now()]);
+
+        return $user;
+    }
+
+    private function assertConfirmed(User $user): void
+    {
+        $confirmedAt = data_get($user->currentAccessToken(), 'confirmed_at');
+
+        if (! $confirmedAt
+            || Carbon::parse($confirmedAt)->lt(now()->subMinutes(config('two_factor.confirmation_ttl')))) {
+            throw new ConfirmationRequiredException;
+        }
+    }
+
+    // SMS مش بتتختار غير لرقم مؤكد (destinationFor بترجع null غير كده)
+    private function assertChannelAvailable(User $user, TwoFactorChannel $channel): void
+    {
+        if ($channel->destinationFor($user) === null) {
+            throw ValidationException::withMessages(['channel' => [__('two_factor.channel_unavailable')]]);
+        }
+    }
+}
+===== .\app\Settings\CirculationSettings.php =====
+<?php
+namespace App\Settings;
+
+use Spatie\LaravelSettings\Settings;
+
+class CirculationSettings extends Settings
+{
+    public int $reservation_pickup_hours;
+    public int $reservation_expiring_soon_hours;
+    public int $due_soon_days;
+    public int $late_fine_daily_rate_minor;
+    public int $lost_fine_amount_minor;
+    public int $balance_limit_minor;
+    public int $late_grace_days;   // جديد
+
+    public static function group(): string
+    {
+        return 'circulation';
+    }
+}
+===== .\app\Support\CirculationSettings.php =====
+<?php
+
+namespace App\Support;
+
+use Illuminate\Support\Facades\DB;
+
+final class CirculationSettings
+{
+    private ?array $cache = null;
+
+    public function int(string $name, int $default = 0): int
+    {
+        $this->cache ??= DB::table('settings')
+            ->where('group', 'circulation')
+            ->pluck('payload', 'name')
+            ->all();
+
+        return isset($this->cache[$name])
+            ? (int) json_decode($this->cache[$name], true)
+            : $default;
+    }
+}
+===== .\app\Support\UserRules.php =====
+<?php
+// app/Support/UserRules.php
+namespace App\Support;
+
+class UserRules
+{
+    public static function name(): array
+    {
+        return ['required', 'string', 'max:255'];
+    }
+
+    public static function email(): array
+    {
+        return ['required', 'email', 'max:255', 'unique:users,email'];
+    }
+
+    public static function password(): array
+    {
+        return ['required', 'string', 'min:8'];
+    }
+}
+===== .\config\LibrarySettings.php =====
+<?php
+namespace App\Settings;
+
+use Spatie\LaravelSettings\Settings;
+
+class LibrarySettings extends Settings
+{
+    public int $max_borrow_days;
+
+    public static function group(): string
+    {
+        return 'library';
+    }
+}
+===== .\config\money.php =====
+<?php
+return [
+    'currency' => env('MONEY_CURRENCY', 'EGP'),
+    'exponent' => 2,
+];
+===== .\database\migrations\0001_01_01_000000_create_users_table.php =====
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    /**
+     * Run the migrations.
+     */
+    public function up(): void
+    {
+        Schema::create('users', function (Blueprint $table) {
+            $table->id();
+            $table->string('locale', 5)->nullable();
+            $table->string('name');
+            $table->string('email')->unique();
+            $table->timestamp('email_verified_at')->nullable();
+            $table->string('password');
+            $table->rememberToken();
+            $table->timestamps();
+        });
+
+        Schema::create('password_reset_tokens', function (Blueprint $table) {
+            $table->string('email')->primary();
+            $table->string('token');
+            $table->timestamp('created_at')->nullable();
+        });
+
+        Schema::create('sessions', function (Blueprint $table) {
+            $table->string('id')->primary();
+            $table->foreignId('user_id')->nullable()->index();
+            $table->string('ip_address', 45)->nullable();
+            $table->text('user_agent')->nullable();
+            $table->longText('payload');
+            $table->integer('last_activity')->index();
+        });
+    }
+
+    /**
+     * Reverse the migrations.
+     */
+    public function down(): void
+    {
+        Schema::dropIfExists('users');
+        Schema::dropIfExists('password_reset_tokens');
+        Schema::dropIfExists('sessions');
+    }
+};
+===== .\database\migrations\2022_12_14_083707_create_settings_table.php =====
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create(config('settings.repositories.database.table') ?? 'settings', function (Blueprint $table): void {
+            $table->id();
+
+            $table->string('group');
+            $table->string('name');
+            $table->boolean('locked')->default(false);
+            $table->json('payload');
+
+            $table->timestamps();
+
+            $table->unique(['group', 'name']);
+        });
+    }
+};
+===== .\database\migrations\2026_11_30_125944_add_soft_deletes_to_users_table.php =====
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    /**
+     * Run the migrations.
+     */
+   public function up(): void
+{
+    Schema::table('users', fn (Blueprint $table) => $table->softDeletes());
+}
+
+public function down(): void
+{
+    Schema::table('users', fn (Blueprint $table) => $table->dropSoftDeletes());
+}
+    };
+
+===== .\database\migrations\2026_12_03_113021_add_two_factor_columns_to_users_table.php =====
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    /**
+     * Run the migrations.
+     */
+   public function up(): void
+{
+    Schema::table('users', function (Blueprint $table) {
+        $table->string('phone', 20)->nullable();
+        $table->timestamp('phone_verified_at')->nullable();
+        $table->boolean('two_factor_enabled')->default(false);
+        $table->string('two_factor_channel', 20)->nullable();
+    });
+}
+
+public function down(): void
+{
+    Schema::table('users', function (Blueprint $table) {
+        $table->dropColumn(['phone', 'phone_verified_at', 'two_factor_enabled', 'two_factor_channel']);
+    });
+}
+    
+};
+===== .\database\migrations\2026_12_10_094045_create_ledger_entries_table.php =====
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    /**
+     * Run the migrations.
+     */
+   public function up(): void
+{
+    Schema::create('ledger_entries', function (Blueprint $table) {
+        $table->id();
+        $table->string('type', 30);
+        $table->foreignId('copy_id')->constrained('copies')->restrictOnDelete();
+        $table->foreignId('title_id')->constrained('titles')->restrictOnDelete();
+        $table->string('status_before', 20)->nullable();
+        $table->string('status_after', 20);
+        $table->smallInteger('available_delta');
+        $table->unsignedInteger('available_after');
+        $table->foreignId('user_id')->constrained('users')->restrictOnDelete();
+        $table->string('reason', 500)->nullable();
+        $table->nullableMorphs('source');              
+
+        $table->foreignId('reverses_entry_id')->nullable()->unique()
+            ->constrained('ledger_entries')->restrictOnDelete();
+
+        $table->timestamp('created_at')->useCurrent();
+
+        $table->index(['copy_id', 'id']);
+        $table->index(['title_id', 'id']);
+    });
+}
+
+public function down(): void
+{
+    Schema::dropIfExists('ledger_entries');
+}
+};
+===== .\database\migrations\2026_12_10_094217_add_immutability_triggers_to_ledger_entries_table.php =====
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Support\Facades\DB;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        DB::unprepared(<<<'SQL'
+            CREATE TRIGGER ledger_entries_block_update BEFORE UPDATE ON ledger_entries
+            FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Ledger entries are immutable: updates are not allowed'
+        SQL);
+
+        DB::unprepared(<<<'SQL'
+            CREATE TRIGGER ledger_entries_block_delete BEFORE DELETE ON ledger_entries
+            FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Ledger entries are immutable: deletes are not allowed'
+        SQL);
+    }
+
+    public function down(): void
+    {
+        DB::unprepared('DROP TRIGGER IF EXISTS ledger_entries_block_update');
+        DB::unprepared('DROP TRIGGER IF EXISTS ledger_entries_block_delete');
+    }
+};
+===== .\database\migrations\2026_12_14_100124_create_membership_plans_and_fines_tables.php =====
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('membership_plans', function (Blueprint $table) {
+            $table->id();
+            $table->string('name', 100);
+            $table->unsignedBigInteger('fee_minor');
+            $table->unsignedSmallInteger('duration_days');
+            $table->unsignedSmallInteger('borrowing_limit');
+            $table->unsignedSmallInteger('reservation_limit');
+            $table->unsignedSmallInteger('borrow_days');
+            $table->boolean('is_active')->default(true);
+            $table->timestamps();
+            $table->softDeletes();
+        });
+
+        Schema::create('fines', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('user_id')->constrained()->restrictOnDelete();
+            $table->string('type', 20);
+            $table->unsignedBigInteger('amount_minor');
+            $table->string('reason', 500);
+            $table->nullableMorphs('source');   // الإعارة اللي سببت الغرامة
+            $table->foreignId('created_by')->constrained('users')->restrictOnDelete();
+            $table->timestamp('created_at')->useCurrent();
+
+            $table->index(['user_id', 'id']);
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('fines');
+        Schema::dropIfExists('membership_plans');
+    }
+};
+===== .\database\migrations\2026_12_14_103606_create_memberships_table.php =====
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('memberships', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('user_id')->constrained()->restrictOnDelete();
+            $table->foreignId('membership_plan_id')->constrained()->restrictOnDelete();
+            $table->foreignId('invoice_id')->unique()->constrained()->restrictOnDelete();
+            $table->string('plan_name', 100);
+            $table->unsignedBigInteger('fee_minor');
+            $table->unsignedSmallInteger('duration_days');
+            $table->unsignedSmallInteger('borrowing_limit');
+            $table->unsignedSmallInteger('reservation_limit');
+            $table->unsignedSmallInteger('borrow_days');
+
+            $table->dateTime('starts_at');
+            $table->dateTime('expires_at');
+
+            $table->timestamp('expiring_notified_at')->nullable();
+            $table->timestamp('expired_notified_at')->nullable();
+
+            $table->timestamp('created_at')->useCurrent();
+
+            $table->index(['user_id', 'expires_at']);
+            $table->index('expires_at');
+        });
+
+        DB::statement('ALTER TABLE memberships ADD CONSTRAINT memberships_period_check CHECK (expires_at > starts_at)');
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('memberships');
+    }
+};
+===== .\database\migrations\2026_12_16_101034_create_reservations_table.php =====
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+   public function up(): void
+{
+    Schema::create('reservations', function (Blueprint $table) {
+        $table->id();
+        $table->foreignId('user_id')->constrained('users')->restrictOnDelete();
+        $table->foreignId('copies_id')->constrained('copies')->restrictOnDelete();
+        $table->string('status', 20)->default('active');
+        $table->dateTime('expires_at');
+        $table->dateTime('collected_at')->nullable();
+        $table->dateTime('cancelled_at')->nullable();
+        $table->foreignId('cancelled_by')->nullable()->constrained('users')->restrictOnDelete();
+        $table->dateTime('expired_at')->nullable();
+        $table->dateTime('expiring_notified_at')->nullable();
+        $table->timestamps();
+
+        $table->unsignedBigInteger('active_copy_id')->nullable()
+            ->virtualAs("IF(status = 'active', copies_id, NULL)");
+        $table->unique('active_copy_id');
+
+        $table->index(['user_id', 'status']);
+        $table->index(['status', 'expires_at']);
+    });
+}
+    public function down(): void
+    {
+        Schema::dropIfExists('reservations');
+    }
+};
+===== .\database\migrations\2026_12_16_101105_create_borrowings_table.php =====
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('borrowings', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('user_id')->constrained('users')->restrictOnDelete();
+            $table->foreignId('copies_id')->constrained('copies')->restrictOnDelete();
+            $table->foreignId('reservation_id')->nullable()->unique()
+                ->constrained('reservations')->restrictOnDelete();
+            $table->foreignId('checked_out_by')->constrained('users')->restrictOnDelete();
+            $table->foreignId('returned_to')->nullable()->constrained('users')->restrictOnDelete();
+            $table->dateTime('borrowed_at');
+            $table->dateTime('due_at');
+            $table->dateTime('lost_after_at'); 
+            $table->dateTime('lost_at')->nullable();
+            $table->dateTime('returned_at')->nullable();
+            $table->dateTime('due_soon_notified_at')->nullable();
+            $table->dateTime('overdue_notified_at')->nullable();
+            $table->timestamps();
+
+            $table->unsignedBigInteger('open_copy_id')->nullable()
+->virtualAs('IF(returned_at IS NULL, copies_id, NULL)');
+            $table->unique('open_copy_id');
+
+            $table->index(['user_id', 'returned_at']);
+            $table->index(['returned_at', 'due_at']);
+            $table->index(['returned_at', 'lost_at', 'lost_after_at']);
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('borrowings');
+    }
+};
+===== .\database\migrations\2026_12_16_104348_add_circulation_limits_to_membership_plans.php =====
+<?php
+
+use Spatie\LaravelSettings\Migrations\SettingsMigration;
+
+return new class extends SettingsMigration
+{
+    public function up(): void
+    {
+        $settings = [
+            'library.pickup_hours' => 24,
+            'library.max_borrow_days' => 30,
+            'library.late_fine_per_day_minor' => 500,
+            'library.lost_fine_amount_minor' => 20000,
+        ];
+
+        foreach ($settings as $key => $value) {
+            if (! $this->migrator->exists($key)) {
+                $this->migrator->add($key, $value);
+            }
+        }
+    }
+};
+===== .\database\migrations\2026_12_16_110804_add_fine_reversals_and_unique_fine_source.php =====
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::table('fines', function (Blueprint $table) {
+            $table->unique(['source_type', 'source_id', 'type'], 'fines_source_type_unique');
+        });
+
+        Schema::create('fine_reversals', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('fine_id')->unique()->constrained('fines')->restrictOnDelete();
+            $table->string('reason');
+            $table->foreignId('created_by')->nullable()->constrained('users')->restrictOnDelete();
+            $table->dateTime('created_at');
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('fine_reversals');
+
+        Schema::table('fines', function (Blueprint $table) {
+            $table->dropUnique('fines_source_type_unique');
+        });
+    }
+};
+===== .\database\migrations\2026_12_16_110959_cleanup_membership_limits.php =====
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::table('membership_plans', function (Blueprint $table) {
+            $table->dropColumn('max_borrowed_copies');
+        });
+
+        Schema::table('memberships', function (Blueprint $table) {
+            $table->unsignedSmallInteger('lost_after_days')->nullable()->after('borrow_days');
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::table('memberships', function (Blueprint $table) {
+            $table->dropColumn('lost_after_days');
+        });
+
+        Schema::table('membership_plans', function (Blueprint $table) {
+            $table->unsignedSmallInteger('max_borrowed_copies')->default(0);
+        });
+    }
+};
+===== .\database\migrations\2026_12_20_092630_rename_copies_id_to_copy_id_in_reservations.php =====
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        // العمود المولّد (active_key) وindex بتاعه معتمدين على العمود القديم، فبنشيلهم الأول لو موجودين
+        if (Schema::hasColumn('reservations', 'active_key')) {
+            $indexes = collect(DB::select("SHOW INDEX FROM reservations WHERE Column_name = 'active_key'"))
+                ->pluck('Key_name')->unique();
+
+            foreach ($indexes as $index) {
+                DB::statement("ALTER TABLE reservations DROP INDEX `{$index}`");
+            }
+
+            DB::statement('ALTER TABLE reservations DROP COLUMN active_key');
+        }
+
+        // نشيل الـ foreign key على العمود القديم لو موجود (بنجيب اسمه الفعلي من الـ database)
+        $foreignKey = DB::selectOne(
+            "SELECT CONSTRAINT_NAME AS name FROM information_schema.KEY_COLUMN_USAGE
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'reservations'
+               AND COLUMN_NAME = 'copies_id' AND REFERENCED_TABLE_NAME IS NOT NULL"
+        );
+
+        if ($foreignKey) {
+            DB::statement("ALTER TABLE reservations DROP FOREIGN KEY `{$foreignKey->name}`");
+        }
+
+        Schema::table('reservations', function (Blueprint $table) {
+            $table->renameColumn('copies_id', 'copy_id');
+        });
+
+        Schema::table('reservations', function (Blueprint $table) {
+            $table->foreign('copy_id')->references('id')->on('copies')->restrictOnDelete();
+        });
+
+        // حجز نشط واحد لكل نسخة، على مستوى الـ database (لو STORED رفضها MariaDB استبدلها بـ PERSISTENT)
+        DB::statement("ALTER TABLE reservations ADD COLUMN active_key BIGINT UNSIGNED
+            GENERATED ALWAYS AS (IF(status = 'active', copy_id, NULL)) STORED");
+        DB::statement('ALTER TABLE reservations ADD UNIQUE INDEX reservations_one_active_per_copy (active_key)');
+    }
+
+    public function down(): void
+    {
+        // تصحيح اسم: مفيش رجوع
+    }
+};
+===== .\database\migrations\2026_12_20_100140_add_closed_columns_to_reservations_table.php =====
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    /**
+     * Run the migrations.
+     */
+  public function up(): void
+{
+    Schema::table('reservations', function (Blueprint $table) {
+        $table->timestamp('closed_at')->nullable()->after('status');
+        $table->foreignId('closed_by')->nullable()->after('closed_at')
+            ->constrained('users')->nullOnDelete();
+    });
+}
+
+public function down(): void
+{
+    Schema::table('reservations', function (Blueprint $table) {
+        $table->dropConstrainedForeignId('closed_by');
+        $table->dropColumn('closed_at');
+    });
+}
+};
+===== .\database\migrations\2026_12_22_084554_add_fine_settings_and_widen_columns.php =====
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        foreach (['lost_after_days' => 30, 'late_grace_days' => 0] as $name => $value) {
+            DB::table('settings')->updateOrInsert(
+                ['group' => 'circulation', 'name' => $name],
+                ['locked' => 0, 'payload' => json_encode($value), 'created_at' => now(), 'updated_at' => now()],
+            );
+        }
+
+        Schema::table('copies', function (Blueprint $table) {
+            $table->unsignedBigInteger('price_minor')->nullable()->change();
+        });
+
+        Schema::table('fines', function (Blueprint $table) {
+            $table->unsignedBigInteger('created_by')->nullable()->change();
+        });
+    }
+
+    public function down(): void
+    {
+        DB::table('settings')->where('group', 'circulation')
+            ->whereIn('name', ['lost_after_days', 'late_grace_days'])->delete();
+    }
+};
+===== .\database\migrations\2026_12_22_093510_add_unique_fine_id_to_invoice_lines.php =====
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    /**
+     * Run the migrations.
+     */
+    public function up(): void
+{
+    Schema::table('invoice_lines', function (Blueprint $table) {
+        $table->unique('fine_id');
+    });
+}
+
+public function down(): void
+{
+    Schema::table('invoice_lines', function (Blueprint $table) {
+        $table->dropUnique(['fine_id']);
+    });
+}
+};
+===== .\routes\api.php =====
+<?php
+use App\Http\Controllers\AuthController;
+use App\Http\Controllers\PasswordResetController;
+use App\Http\Controllers\LocaleController;
+use App\Http\Controllers\TwoFactorSettingsController;
+use App\Http\Controllers\StaffController;
+use App\Http\Controllers\AuthorController;
+use App\Http\Controllers\CategoryController;
+use App\Enums\Locale;
+use App\Http\Controllers\TitleController;
+use App\Http\Controllers\TitleTranslationController;
+use App\Http\Controllers\TitleCoverController;
+use App\Http\Controllers\TitleGalleryController;
+use App\Http\Controllers\SupplierController;
+use App\Http\Controllers\PurchaseOrderController;
+use App\Http\Controllers\CopyStatusController;
+use App\Http\Controllers\LedgerController;
+use App\Http\Controllers\CopyPhotoController;
+use App\Http\Controllers\BorrowingController;
+use App\Http\Controllers\ReservationController;
+use App\Http\Controllers\InvoicePaymentController;
+use App\Http\Controllers\PaymentRefundController;
+use Illuminate\Support\Facades\Route;
+
+Route::prefix('auth')->group(function () {
+    Route::post('register', [AuthController::class, 'register'])->middleware('throttle:register');
+    Route::post('login', [AuthController::class, 'login'])->middleware('throttle:login');
+    Route::post('2fa/verify', [AuthController::class, 'verifyTwoFactor'])->middleware('throttle:two-factor-verify');
+Route::post('2fa/resend', [AuthController::class, 'resendTwoFactor'])->middleware('throttle:two-factor-resend');
+    Route::post('forgot-password', [PasswordResetController::class, 'forgot'])->middleware('throttle:password-forgot');
+    Route::post('reset-password', [PasswordResetController::class, 'reset'])->middleware('throttle:password-reset');
+
+    Route::middleware('auth:sanctum')->group(function () {
+        Route::post('logout', [AuthController::class, 'logout']);
+        Route::get('me', [AuthController::class, 'me']);
+    });
+});
+Route::middleware('auth:sanctum')->prefix('staff')->group(function () {
+    Route::post('/', [StaffController::class, 'store']);
+    Route::delete('{staff}', [StaffController::class, 'destroy']);
+});
+
+
+Route::middleware('auth:sanctum')->prefix('me')->group(function () {
+    Route::put('locale', [LocaleController::class, 'update']);
+    Route::delete('locale', [LocaleController::class, 'destroy']);
+});
+Route::get('2fa', [TwoFactorSettingsController::class, 'show']);
+Route::post('2fa/confirmation', [TwoFactorSettingsController::class, 'requestConfirmation'])->middleware('throttle:two-factor-issue');
+Route::post('2fa/confirmation/verify', [TwoFactorSettingsController::class, 'confirm'])->middleware('throttle:two-factor-verify');
+Route::post('2fa/resend', [TwoFactorSettingsController::class, 'resend'])->middleware('throttle:two-factor-resend');
+Route::post('2fa/enable', [TwoFactorSettingsController::class, 'enable']);
+Route::post('2fa/disable', [TwoFactorSettingsController::class, 'disable']);
+Route::put('2fa/channel', [TwoFactorSettingsController::class, 'changeChannel']);
+Route::post('phone', [TwoFactorSettingsController::class, 'startPhone'])->middleware('throttle:two-factor-issue');
+Route::post('phone/verify', [TwoFactorSettingsController::class, 'verifyPhone'])->middleware('throttle:two-factor-verify');
+
+Route::middleware('auth:sanctum')->group(function () {
+    Route::get('categories', [CategoryController::class, 'index']);
+    Route::get('categories/{category}', [CategoryController::class, 'show']);
+    Route::post('categories', [CategoryController::class, 'store']);
+    Route::patch('categories/{category}', [CategoryController::class, 'update']);
+    Route::post('categories/{category}/move', [CategoryController::class, 'move']);
+    Route::delete('categories/{category}', [CategoryController::class, 'destroy']);
+
+    Route::middleware('auth:sanctum')->group(function () {
+        Route::get('authors', [AuthorController::class, 'index']);
+        Route::post('authors', [AuthorController::class, 'store']);
+        Route::put('authors/{author}', [AuthorController::class, 'update']);
+        Route::delete('authors/{author}', [AuthorController::class, 'destroy']);
+    });
+    Route::middleware('auth:sanctum')->group(function () {
+        Route::get('titles', [TitleController::class, 'index']);
+        Route::get('titles/{title}', [TitleController::class, 'show']);
+        Route::post('titles', [TitleController::class, 'store']);
+        Route::put('titles/{title}', [TitleController::class, 'update']);
+        Route::delete('titles/{title}', [TitleController::class, 'destroy']);
+
+Route::get('titles/{title}/translations', [TitleTranslationController::class, 'index']);
+Route::put('titles/{title}/translations/{locale}', [TitleTranslationController::class, 'update'])
+    ->whereIn('locale', Locale::codes());
+Route::delete('titles/{title}/translations/{locale}', [TitleTranslationController::class, 'destroy'])
+    ->whereIn('locale', Locale::codes());
+});
+});
+Route::middleware('auth:sanctum')->group(function () {
+    Route::post('titles/{title}/cover', [TitleCoverController::class, 'store']);
+    Route::delete('titles/{title}/cover', [TitleCoverController::class, 'destroy']);
+});
+Route::middleware('auth:sanctum')->group(function () {
+   Route::post('titles/{title}/gallery', [TitleGalleryController::class, 'store']);
+Route::put('titles/{title}/gallery/order', [TitleGalleryController::class, 'reorder']);
+Route::delete('titles/{title}/gallery/{media}', [TitleGalleryController::class, 'destroy'])
+    ->whereNumber('media');
+});
+Route::middleware('auth:sanctum')->group(function () {
+    Route::get('suppliers', [SupplierController::class, 'index']);
+    Route::post('suppliers', [SupplierController::class, 'store']);
+    Route::put('suppliers/{supplier}', [SupplierController::class, 'update']);
+    Route::delete('suppliers/{supplier}', [SupplierController::class, 'destroy']);
+});
+Route::middleware('auth:sanctum')->group(function (){
+    Route::get('purchase-orders', [PurchaseOrderController::class, 'index']);
+    Route::get('purchase-orders/{purchaseOrder}', [PurchaseOrderController::class, 'show']);
+    Route::post('purchase-orders', [PurchaseOrderController::class, 'store']);
+    Route::put('purchase-orders/{purchaseOrder}', [PurchaseOrderController::class, 'update']);
+    Route::post('purchase-orders/{purchaseOrder}/place', [PurchaseOrderController::class, 'place']);
+    Route::post('purchase-orders/{purchaseOrder}/cancel', [PurchaseOrderController::class, 'cancel']);
+    Route::post('purchase-orders/{purchaseOrder}/receive', [PurchaseOrderController::class, 'receive']);
+});
+Route::middleware('auth:sanctum')->group(function () {
+    Route::get('copy-statuses', [CopyStatusController::class, 'index']);
+    Route::post('copies/{copy}/lost', [CopyStatusController::class, 'lost']);
+    Route::post('copies/{copy}/withdrawn', [CopyStatusController::class, 'withdraw']);
+Route::post('copies/{copy}/for-sale', [CopyStatusController::class, 'forSale']);
+Route::get('copies/{copy}/ledger', [LedgerController::class, 'copy']);
+Route::get('titles/{title}/ledger', [LedgerController::class, 'title'])->whereNumber('title');
+    Route::post('ledger-entries/{ledgerEntry}/reverse', [CopyStatusController::class, 'reverse']);
+Route::post('copies/{copy}/move', [CopyStatusController::class, 'move']);
+Route::post('copies/{copy}/photos', [CopyPhotoController::class, 'store']);
+Route::delete('copies/{copy}/photos/{photo}', [CopyPhotoController::class, 'destroy'])->whereNumber('photo');
+});
+
+
+Route::middleware('auth:sanctum')->group(function () {
+    Route::get('my/borrowings', [BorrowingController::class, 'index']);
+});
+Route::middleware('auth:sanctum')->group(function(){
+   Route::get('my/reservations', [ReservationController::class, 'index']);
+Route::get('reservations', [ReservationController::class, 'index']);
+Route::post('titles/{title}/reservations', [ReservationController::class, 'store']);
+Route::post('reservations/{reservation}/cancel', [ReservationController::class, 'cancel']);
+});
+Route::post('webhooks/paymob', \App\Http\Controllers\PaymobWebhookController::class);
+Route::middleware('auth:sanctum')->group(function () {
+    Route::get('invoices/{invoice}/payments', [InvoicePaymentController::class, 'index']);
+    Route::post('invoices/{invoice}/payments', [InvoicePaymentController::class, 'store']);
+    Route::post('payments/{payment}/retry',    [InvoicePaymentController::class, 'retry']);
+Route::post('payments/{payment}/refunds', [PaymentRefundController::class, 'store']);
+});
+===== .\routes\console.php =====
+<?php
+
+use Illuminate\Foundation\Inspiring;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Schedule;
+
+Artisan::command('inspire', function () {
+    $this->comment(Inspiring::quote());
+})->purpose('Display an inspiring quote');
+
+Schedule::command('borrowings:mark-lost')->dailyAt('02:00');
+===== .\routes\web.php =====
+<?php
+
+use Illuminate\Support\Facades\Route;
+
+Route::get('/', function () {
+    return view('welcome');
+});

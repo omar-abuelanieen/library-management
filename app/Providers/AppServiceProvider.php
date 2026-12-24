@@ -31,7 +31,6 @@ class AppServiceProvider extends ServiceProvider
 $this->app->singleton(FakeGateway::class);
 $this->app->tag([CashGateway::class, FakeGateway::class], 'payment.gateways');
 $this->app->singleton(PaymobGateway::class);
-
 $this->app->singleton(PaymentGatewayManager::class, function ($app) {
     $card = config('payments.card_gateway') === 'paymob'
         ? $app->make(PaymobGateway::class)

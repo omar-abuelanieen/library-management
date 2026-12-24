@@ -11,6 +11,7 @@ class CirculationSettings extends Settings
     public int $late_fine_daily_rate_minor;
     public int $lost_fine_amount_minor;
     public int $balance_limit_minor;
+    public int $late_grace_days;   // جديد
 
     public static function group(): string
     {

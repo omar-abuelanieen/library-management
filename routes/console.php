@@ -3,12 +3,14 @@
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
+use App\Services\ReservationService;
 
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
-Schedule::command('inventory:reconcile')
-    ->dailyAt('02:00')
-    ->withoutOverlapping(120);
 
-Schedule::command('webhooks:retry')->everyFiveMinutes()->withoutOverlapping();
+Schedule::command('borrowings:mark-lost')->dailyAt('02:00');
+Schedule::call(fn () => app(ReservationService::class)->expireDue())
+    ->name('reservations:expire')
+    ->everyFifteenMinutes()
+    ->withoutOverlapping();
