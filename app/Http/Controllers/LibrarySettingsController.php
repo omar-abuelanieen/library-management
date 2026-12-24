@@ -10,8 +10,7 @@ class LibrarySettingsController extends Controller
 {
     public function update(UpdateLibrarySettingsRequest $request, CirculationSettings $settings): LibrarySettingsResource
     {
-        abort_unless($request->user()->hasRole('admin'), 403);
-
+abort_unless($request->user()->hasAnyRole(['super_admin', 'admin']), 403);
         $settings->fill($request->validated())->save();
 
         return new LibrarySettingsResource($settings);
