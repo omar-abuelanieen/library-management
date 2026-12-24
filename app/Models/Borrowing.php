@@ -6,9 +6,20 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
+use Spatie\MediaLibrary\HasMedia;
+use Spatie\MediaLibrary\InteractsWithMedia;
 
-class Borrowing extends Model
+
+
+class Borrowing extends Model implements HasMedia
 {
+    use InteractsWithMedia;
+
+    public function registerMediaCollections(): void
+    {
+        $this->addMediaCollection('damage_photos')->useDisk('local');
+    }
+
     protected $fillable = [
         'user_id', 'copies_id', 'reservation_id', 'checked_out_by', 'returned_to',
         'borrowed_at', 'due_at', 'lost_after_at', 'lost_at', 'returned_at',

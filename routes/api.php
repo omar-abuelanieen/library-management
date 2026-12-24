@@ -27,8 +27,8 @@ use App\Http\Controllers\CollectReservationController;
 use App\Http\Controllers\FoundBorrowingController;
 use App\Http\Controllers\LibrarySettingsController;
 use App\Http\Controllers\LocationController;
-
-
+use App\Http\Controllers\RefundLostFineController;
+use App\Http\Controllers\BorrowingDamagePhotoController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('auth')->group(function () {
@@ -139,6 +139,9 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('borrowings/{borrowing}/return', ReturnBorrowingController::class);
     Route::post('borrowings/{borrowing}/report-lost', ReportLostBorrowingController::class);
     Route::post('borrowings/{borrowing}/found', FoundBorrowingController::class);
+    Route::post('borrowings/{borrowing}/refund-lost-fine',RefundLostFineController::class);
+    Route::get('borrowings/{borrowing}/damage-photos/{photo}',BorrowingDamagePhotoController::class)
+    ->whereNumber('photo');    
 });
 Route::middleware('auth:sanctum')->group(function(){
    Route::get('my/reservations', [ReservationController::class, 'index']);

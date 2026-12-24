@@ -1,0 +1,684 @@
+﻿
+===== app\Http\Controllers\FoundBorrowingController.php =====
+
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Http\Resources\BorrowingResource;
+use App\Models\Borrowing;
+use App\Services\FineService;
+use Illuminate\Http\Request;
+
+class FoundBorrowingController extends Controller
+{
+    /**
+     * Handle the incoming request.
+     */
+    public function __invoke(Request $request, Borrowing $borrowing, FineService $fines): BorrowingResource
+    {
+        abort_unless($request->user()->can('circulation.manage'), 403);
+
+        $lost = $fines->found($borrowing, $request->user());
+
+        return new BorrowingResource($lost->load(['copy', 'fines.reversal']));
+    }
+}
+
+
+
+
+
+===== app\Http\Controllers\RefundLostFineController.php =====
+
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Enums\PaymentOutcome;
+use App\Exceptions\ConflictException;
+use App\Models\Borrowing;
+use App\Models\InvoiceLine;
+use App\Models\Payment;
+use App\Services\InvoiceLifecycleService;
+use App\Services\RefundService;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
+
+class RefundLostFineController extends Controller
+{
+    public function __invoke(Request $request, Borrowing $borrowing, RefundService $refunds, InvoiceLifecycleService $lifecycle)
+    {
+        abort_unless($request->user()->can('circulation.manage'), 403);
+
+        $key = $request->header('Idempotency-Key');
+        abort_if(! $key, 422, 'Idempotency-Key header is required.');
+
+        $fine = $borrowing->fines()->where('type', 'lost')->with('reversal')->first();
+
+        if (! $fine?->reversal) {
+            throw new ConflictException('The lost fine is not reversed.', 'lost_fine_not_reversed');
+        }
+
+        $invoice = InvoiceLine::where('fine_id', $fine->id)->firstOrFail()->invoice;
+
+        foreach (Payment::where('invoice_id', $invoice->id)->get() as $payment) {
+            if (! $payment->attempts()->where('outcome', PaymentOutcome::Succeeded->value)->exists()) {
+                continue;
+            }
+
+            $left = $payment->amount_minor - (int) $payment->refunds()
+                ->where('outcome', PaymentOutcome::Succeeded->value)
+                ->sum('amount_minor');
+
+            if ($left > 0) {
+                Gate::authorize('refund', $payment);
+
+                $refund = $refunds->refund($payment, $left, $request->user(), 'Lost book found.', "{$key}-{$payment->id}");
+
+                abort_if($refund->outcome !== PaymentOutcome::Succeeded, 409, 'Refund failed.');
+            }
+        }
+
+        $lifecycle->void($invoice, 'Lost book found.', $request->user());
+
+        return response()->json(['message' => 'Lost fine refunded.']);
+    }
+}
+
+===== app\Services\FineService.php =====
+
+<?php
+
+namespace App\Services;
+
+use App\Enums\CopyStatus;
+use App\Enums\LedgerEntryType;
+use App\Models\Borrowing;
+use App\Models\Copy;
+use App\Models\Fine;
+use App\Models\User;
+use App\Settings\CirculationSettings;
+use App\Exceptions\ConflictException;
+use App\Enums\InvoiceLineType;
+use App\Enums\InvoiceStatus;
+use App\Models\FineReversal;
+use App\Models\InvoiceLine;
+use Illuminate\Support\Facades\DB;
+
+final class FineService
+{
+    public const SOURCE = 'borrowing';
+    public const LATE = 'late';
+    public const LOST = 'lost';
+    public const DAMAGED = 'damaged';
+   public function __construct(
+    private readonly FineCalculator $calc,
+    private readonly CirculationSettings $settings,
+    private readonly InventoryService $inventory,
+    private readonly InvoiceService $invoices,
+    private readonly InvoiceLifecycleService $lifecycle,
+private readonly InvoiceBalance $balances,
+) {}
+
+public function returnBook(Borrowing $borrowing, User $by, ?int $damageAmount = null, ?string $damageReason = null): Borrowing
+{
+    return DB::transaction(function () use ($borrowing, $by, $damageAmount, $damageReason) {
+        $b = $this->lock($borrowing);
+        $now = now();
+
+        if ($b->returned_at !== null) {
+            throw new ConflictException('This borrowing was already returned.', 'borrowing_already_returned');
+        }
+        if ($b->lost_at !== null) {
+            throw new ConflictException('This borrowing is marked lost. Use the found flow.', 'borrowing_marked_lost');
+        }
+
+        $days = $this->calc->lateDays($b->due_at, $now, $this->settings->late_grace_days);
+
+        if ($days > 0) {
+            $amount = $this->calc->lateAmount($days, $this->settings->late_fine_daily_rate_minor, $this->lostAmount($b));
+            $this->createFine($b, self::LATE, $amount, "Returned {$days} day(s) late.", $by);
+        }
+
+        if ($damageAmount !== null) {
+            $this->createFine($b, self::DAMAGED, $damageAmount, $damageReason, $by);
+        }
+
+        $this->moveCopy($b, CopyStatus::Available, LedgerEntryType::Returned, $by, 'Returned.');
+
+        $b->returned_at = $now;
+        $b->returned_to = $by->id;
+        $b->save();
+
+        return $b;
+    });
+}
+
+    public function reportLost(Borrowing $borrowing, User $by): Borrowing
+    {
+        return DB::transaction(function () use ($borrowing, $by) {
+            $b = $this->lock($borrowing);
+
+            if ($b->returned_at !== null || $b->lost_at !== null) {
+throw new ConflictException('This borrowing is not open.', 'borrowing_not_open');            }
+
+            $this->createFine($b, self::LOST, $this->lostAmount($b), 'Reported lost.', $by);
+            $b->lost_at = now();
+            $b->save();
+            $this->moveCopy($b, CopyStatus::Lost, LedgerEntryType::Lost, $by, 'Reported lost.');
+
+            return $b;
+        });
+    }
+
+    public function autoMarkLost(): int
+    {
+        $system = User::system();
+
+        $ids = Borrowing::query()
+            ->whereNull('returned_at')->whereNull('lost_at')
+            ->where('lost_after_at', '<=', now())
+            ->pluck('id');
+
+        $count = 0;
+        foreach ($ids as $id) {
+            DB::transaction(function () use ($id, $system, &$count) {
+                $b = Borrowing::whereKey($id)->lockForUpdate()->first();
+                if (! $b || $b->returned_at !== null || $b->lost_at !== null) {
+                    return;
+                }
+                $this->createFine($b, self::LOST, $this->lostAmount($b), 'Not returned within the allowed period.', $system);
+                $b->lost_at = now();
+                $b->save();
+                $this->moveCopy($b, CopyStatus::Lost, LedgerEntryType::Lost, $system, 'Not returned within the allowed period.');
+                $count++;
+            });
+        }
+
+        return $count;
+    }
+
+    private function lock(Borrowing $borrowing): Borrowing
+    {
+        return Borrowing::query()->whereKey($borrowing->id)->lockForUpdate()->firstOrFail();
+    }
+
+    private function lostAmount(Borrowing $b): int
+    {
+        $price = Copy::whereKey($b->copies_id)->value('price_minor');
+
+        return $this->calc->lostAmount(
+            $price !== null ? (int) $price : null,
+            $this->settings->lost_fine_amount_minor,
+        );
+    }
+
+   private function createFine(Borrowing $b, string $type, int $amount, string $reason, User $by): Fine
+{
+    $fine = Fine::firstOrCreate(
+        ['source_type' => $b->getMorphClass(), 'source_id' => $b->id, 'type' => $type],
+        ['user_id' => $b->user_id, 'amount_minor' => $amount, 'reason' => $reason, 'created_by' => $by->id],
+    );
+
+    if ($fine->wasRecentlyCreated && $amount > 0) {
+        $this->invoices->issue($b->user, [[
+            'type' => InvoiceLineType::Fine,
+            'description' => $reason,
+            'unit_amount_minor' => $amount,
+            'fine_id' => $fine->id,
+        ]], $by);
+    }
+
+    return $fine;
+}
+
+    private function moveCopy(Borrowing $b, CopyStatus $to, LedgerEntryType $type, User $by, string $reason): void
+    {
+        $copy = Copy::findOrFail($b->copies_id);
+
+        if ($copy->status === $to) {
+            return;
+        }
+
+        $this->inventory->move($copy, $to, $type, $by, $reason, $b);
+    }
+    public function found(Borrowing $borrowing, User $by): Borrowing
+{
+    return DB::transaction(function () use ($borrowing, $by) {
+        $b = $this->lock($borrowing);
+
+        if ($b->returned_at !== null || $b->lost_at === null) {
+            throw new ConflictException('This borrowing is not marked lost.', 'borrowing_not_lost');
+        }
+
+        $copy = Copy::whereKey($b->copies_id)->lockForUpdate()->firstOrFail();
+
+        if (! in_array($copy->status, [CopyStatus::Lost, CopyStatus::Available], true)) {
+            throw new ConflictException('The copy cannot be marked found.', 'copy_invalid_status');
+        }
+
+        $lostFine = $b->fines()->where('type', self::LOST)->first();
+
+        if ($lostFine) {
+            FineReversal::firstOrCreate(
+                ['fine_id' => $lostFine->id],
+                ['reason' => 'Book found.', 'created_by' => $by->id],
+            );
+
+            $invoice = InvoiceLine::where('fine_id', $lostFine->id)->first()?->invoice;
+
+            if ($invoice) {
+                $state = $this->balances->for($invoice);
+
+                if ($state['paid'] === 0 && ! in_array($state['status'], [InvoiceStatus::Cancelled, InvoiceStatus::Void], true)) {
+                    $this->lifecycle->cancel($invoice, 'Book found.', $by);
+                }
+            }
+        }
+
+        $days = $this->calc->lateDays($b->due_at, now(), $this->settings->late_grace_days);
+
+        if ($days > 0) {
+            $amount = $this->calc->lateAmount($days, $this->settings->late_fine_daily_rate_minor, $this->lostAmount($b));
+            $this->createFine($b, self::LATE, $amount, "Found {$days} day(s) late.", $by);
+        }
+
+        $this->moveCopy($b, CopyStatus::Available, LedgerEntryType::Found, $by, 'Found.');
+
+        $b->returned_at = now();
+        $b->returned_to = $by->id;
+        $b->save();
+
+        return $b;
+    });
+}
+}
+
+
+===== app\Services\InvoiceBalance.php =====
+
+<?php
+// app/Services/InvoiceBalance.php
+namespace App\Services;
+
+use App\Enums\InvoiceEventType;
+use App\Enums\InvoiceStatus;
+use App\Models\Invoice;
+use App\Models\InvoiceEvent;
+use Illuminate\Support\Facades\DB;
+
+class InvoiceBalance
+{
+    /** @return array{total: int, paid: int, refunded: int, balance: int, status: InvoiceStatus} */
+    public function for(Invoice $invoice): array
+    {
+        return $this->forMany([$invoice->id])[$invoice->id];
+    }
+
+    /**
+     * @param  array<int, int>  $ids
+     * @return array<int, array{total: int, paid: int, refunded: int, balance: int, status: InvoiceStatus}>
+     */
+    public function forMany(array $ids): array
+    {
+        if ($ids === []) {
+            return [];
+        }
+
+        $lines = DB::table('invoice_lines')
+            ->whereIn('invoice_id', $ids)
+            ->groupBy('invoice_id')
+            ->selectRaw('invoice_id, SUM(amount_minor) AS total')
+            ->pluck('total', 'invoice_id');
+
+        $adjustments = DB::table('invoice_adjustments')
+            ->whereIn('invoice_id', $ids)
+            ->groupBy('invoice_id')
+            ->selectRaw('invoice_id, SUM(amount_minor) AS total')
+            ->pluck('total', 'invoice_id');
+
+        $paid = DB::table('payments AS p')
+            ->join('payment_attempts AS a', 'a.payment_id', '=', 'p.id')
+            ->where('a.outcome', 'succeeded')
+            ->whereIn('p.invoice_id', $ids)
+            ->groupBy('p.invoice_id')
+            ->selectRaw('p.invoice_id, SUM(p.amount_minor) AS total')
+            ->pluck('total', 'invoice_id');
+
+        $refunded = DB::table('refunds AS r')
+            ->join('payments AS p', 'p.id', '=', 'r.payment_id')
+            ->where('r.outcome', 'succeeded')
+            ->whereIn('p.invoice_id', $ids)
+            ->groupBy('p.invoice_id')
+            ->selectRaw('p.invoice_id, SUM(r.amount_minor) AS total')
+            ->pluck('total', 'invoice_id');
+
+        $events = InvoiceEvent::whereIn('invoice_id', $ids)->get()->keyBy('invoice_id');
+
+        $result = [];
+
+        foreach ($ids as $id) {
+            $total    = (int) ($lines[$id] ?? 0) + (int) ($adjustments[$id] ?? 0);
+            $paidSum  = (int) ($paid[$id] ?? 0);
+            $refSum   = (int) ($refunded[$id] ?? 0);
+            $balance  = $total - $paidSum + $refSum;
+
+            $result[$id] = [
+                'total'    => $total,
+                'paid'     => $paidSum,
+                'refunded' => $refSum,
+                'balance'  => $balance,
+                'status'   => $this->status($events[$id]->type ?? null, $balance, $paidSum - $refSum),
+            ];
+        }
+
+        return $result;
+    }
+
+    private function status(?InvoiceEventType $event, int $balance, int $netPaid): InvoiceStatus
+    {
+        return match (true) {
+            $event === InvoiceEventType::Cancelled => InvoiceStatus::Cancelled,
+            $event === InvoiceEventType::Void      => InvoiceStatus::Void,
+            $balance=== 0                         => InvoiceStatus::Paid,
+            $netPaid > 0                           => InvoiceStatus::PartiallyPaid,
+            default                                => InvoiceStatus::Unpaid,
+        };
+    }
+}
+
+
+===== app\Services\InvoiceLifecycleService.php =====
+
+<?php
+// app/Services/InvoiceLifecycleService.php
+namespace App\Services;
+
+use App\Enums\InvoiceEventType;
+use App\Enums\InvoiceStatus;
+use App\Exceptions\ConflictException;
+use App\Models\Invoice;
+use App\Models\InvoiceAdjustment;
+use App\Models\InvoiceEvent;
+use App\Models\Membership;
+use App\Models\User;
+use Illuminate\Support\Facades\DB;
+use InvalidArgumentException;
+
+class InvoiceLifecycleService
+{
+    public function __construct(private InvoiceBalance $balances) {}
+
+    public function adjust(Invoice $invoice, int $amountMinor, string $reason, User $by): InvoiceAdjustment
+    {
+        if ($amountMinor === 0) {
+            throw new InvalidArgumentException('An adjustment cannot be zero.');
+        }
+
+        return DB::transaction(function () use ($invoice, $amountMinor, $reason, $by) {
+            $locked = $this->lock($invoice);
+            $state  = $this->balances->for($locked);
+
+            if (! in_array($state['status'], [InvoiceStatus::Unpaid, InvoiceStatus::PartiallyPaid], true)) {
+                throw new ConflictException(
+                    "An invoice that is {$state['status']->value} cannot be adjusted.",
+                    'invoice_not_adjustable',
+                );
+            }
+
+            if ($state['total'] + $amountMinor <= 0) {
+                throw new ConflictException(
+                    'An adjustment cannot bring the invoice total to zero or below. Cancel the invoice instead.',
+                    'adjustment_zero_total',
+                );
+            }
+
+            if ($state['balance'] + $amountMinor < 0) {
+                throw new ConflictException('The adjustment would leave the invoice overpaid.', 'adjustment_overpays');
+            }
+
+            return InvoiceAdjustment::create([
+                'invoice_id'   => $locked->id,
+                'amount_minor' => $amountMinor,
+                'reason'       => $reason,
+                'user_id'      => $by->id,
+            ]);
+        });
+    }
+
+    public function cancel(Invoice $invoice, string $reason, User $by): InvoiceEvent
+    {
+        return DB::transaction(function () use ($invoice, $reason, $by) {
+            $locked = $this->lock($invoice);
+            $state  = $this->balances->for($locked);
+
+            $this->assertStillOpen($state['status']);
+
+            if ($state['paid'] > 0) {
+                throw new ConflictException(
+                    'An invoice with payments cannot be cancelled.',
+                    'invoice_has_payments',
+                );
+            }
+
+            return $this->record($locked, InvoiceEventType::Cancelled, $reason, $by);
+        });
+    }
+
+    public function void(Invoice $invoice, string $reason, User $by): InvoiceEvent
+    {
+        return DB::transaction(function () use ($invoice, $reason, $by) {
+            $locked = $this->lock($invoice);
+            $state  = $this->balances->for($locked);
+
+            $this->assertStillOpen($state['status']);
+
+            if ($state['paid'] - $state['refunded'] !== 0) {
+                throw new ConflictException(
+                    'Refund the money paid on this invoice before voiding it.',
+                    'invoice_has_money_held',
+                );
+            }
+
+            if (Membership::where('invoice_id', $locked->id)->exists()) {
+                throw new ConflictException(
+                    'An invoice that created a membership cannot be voided.',
+                    'invoice_has_membership',
+                );
+            }
+
+            return $this->record($locked, InvoiceEventType::Void, $reason, $by);
+        });
+    }
+
+    private function lock(Invoice $invoice): Invoice
+    {
+        return Invoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
+    }
+
+    private function assertStillOpen(InvoiceStatus $status): void
+    {
+        if (in_array($status, [InvoiceStatus::Cancelled, InvoiceStatus::Void], true)) {
+            throw new ConflictException('This invoice is already closed.', 'invoice_already_closed');
+        }
+    }
+
+    private function record(Invoice $invoice, InvoiceEventType $type, string $reason, User $by): InvoiceEvent
+    {
+        return InvoiceEvent::create([
+            'invoice_id' => $invoice->id,
+            'type'       => $type,
+            'reason'     => $reason,
+            'user_id'    => $by->id,
+        ]);
+    }
+}
+
+
+===== routes\api.php =====
+
+<?php
+use App\Http\Controllers\AuthController;
+use App\Http\Controllers\PasswordResetController;
+use App\Http\Controllers\LocaleController;
+use App\Http\Controllers\TwoFactorSettingsController;
+use App\Http\Controllers\StaffController;
+use App\Http\Controllers\AuthorController;
+use App\Http\Controllers\CategoryController;
+use App\Enums\Locale;
+use App\Http\Controllers\TitleController;
+use App\Http\Controllers\TitleTranslationController;
+use App\Http\Controllers\TitleCoverController;
+use App\Http\Controllers\TitleGalleryController;
+use App\Http\Controllers\SupplierController;
+use App\Http\Controllers\PurchaseOrderController;
+use App\Http\Controllers\CopyStatusController;
+use App\Http\Controllers\LedgerController;
+use App\Http\Controllers\CopyPhotoController;
+use App\Http\Controllers\BorrowingController;
+use App\Http\Controllers\ReservationController;
+use App\Http\Controllers\InvoicePaymentController;
+use App\Http\Controllers\PaymentRefundController;
+use App\Http\Controllers\ReturnBorrowingController;
+use App\Http\Controllers\CheckoutController;
+use App\Http\Controllers\ReportLostBorrowingController;
+use App\Http\Controllers\CollectReservationController;
+use App\Http\Controllers\FoundBorrowingController;
+use App\Http\Controllers\LibrarySettingsController;
+use App\Http\Controllers\LocationController;
+use App\Http\Controllers\RefundLostFineController;
+
+use Illuminate\Support\Facades\Route;
+
+Route::prefix('auth')->group(function () {
+    Route::post('register', [AuthController::class, 'register'])->middleware('throttle:register');
+    Route::post('login', [AuthController::class, 'login'])->middleware('throttle:login');
+    Route::post('2fa/verify', [AuthController::class, 'verifyTwoFactor'])->middleware('throttle:two-factor-verify');
+Route::post('2fa/resend', [AuthController::class, 'resendTwoFactor'])->middleware('throttle:two-factor-resend');
+    Route::post('forgot-password', [PasswordResetController::class, 'forgot'])->middleware('throttle:password-forgot');
+    Route::post('reset-password', [PasswordResetController::class, 'reset'])->middleware('throttle:password-reset');
+
+    Route::middleware('auth:sanctum')->group(function () {
+        Route::post('logout', [AuthController::class, 'logout']);
+        Route::get('me', [AuthController::class, 'me']);
+        Route::put('settings/circulation', [LibrarySettingsController::class, 'update']);
+    });
+});
+Route::middleware('auth:sanctum')->prefix('staff')->group(function () {
+    Route::post('/', [StaffController::class, 'store']);
+    Route::delete('{staff}', [StaffController::class, 'destroy']);
+});
+
+
+Route::middleware('auth:sanctum')->prefix('me')->group(function () {
+    Route::put('locale', [LocaleController::class, 'update']);
+    Route::delete('locale', [LocaleController::class, 'destroy']);
+});
+Route::get('2fa', [TwoFactorSettingsController::class, 'show']);
+Route::post('2fa/confirmation', [TwoFactorSettingsController::class, 'requestConfirmation'])->middleware('throttle:two-factor-issue');
+Route::post('2fa/confirmation/verify', [TwoFactorSettingsController::class, 'confirm'])->middleware('throttle:two-factor-verify');
+Route::post('2fa/resend', [TwoFactorSettingsController::class, 'resend'])->middleware('throttle:two-factor-resend');
+Route::post('2fa/enable', [TwoFactorSettingsController::class, 'enable']);
+Route::post('2fa/disable', [TwoFactorSettingsController::class, 'disable']);
+Route::put('2fa/channel', [TwoFactorSettingsController::class, 'changeChannel']);
+Route::post('phone', [TwoFactorSettingsController::class, 'startPhone'])->middleware('throttle:two-factor-issue');
+Route::post('phone/verify', [TwoFactorSettingsController::class, 'verifyPhone'])->middleware('throttle:two-factor-verify');
+
+Route::middleware('auth:sanctum')->group(function () {
+    Route::get('categories', [CategoryController::class, 'index']);
+    Route::get('categories/{category}', [CategoryController::class, 'show']);
+    Route::post('categories', [CategoryController::class, 'store']);
+    Route::patch('categories/{category}', [CategoryController::class, 'update']);
+    Route::post('categories/{category}/move', [CategoryController::class, 'move']);
+    Route::delete('categories/{category}', [CategoryController::class, 'destroy']);
+
+    Route::middleware('auth:sanctum')->group(function () {
+        Route::get('authors', [AuthorController::class, 'index']);
+        Route::post('authors', [AuthorController::class, 'store']);
+        Route::put('authors/{author}', [AuthorController::class, 'update']);
+        Route::delete('authors/{author}', [AuthorController::class, 'destroy']);
+    });
+    Route::middleware('auth:sanctum')->group(function () {
+        Route::get('titles', [TitleController::class, 'index']);
+        Route::get('titles/{title}', [TitleController::class, 'show']);
+        Route::post('titles', [TitleController::class, 'store']);
+        Route::put('titles/{title}', [TitleController::class, 'update']);
+        Route::delete('titles/{title}', [TitleController::class, 'destroy']);
+
+Route::get('titles/{title}/translations', [TitleTranslationController::class, 'index']);
+Route::put('titles/{title}/translations/{locale}', [TitleTranslationController::class, 'update'])
+    ->whereIn('locale', Locale::codes());
+Route::delete('titles/{title}/translations/{locale}', [TitleTranslationController::class, 'destroy'])
+    ->whereIn('locale', Locale::codes());
+});
+});
+Route::middleware('auth:sanctum')->group(function () {
+    Route::post('titles/{title}/cover', [TitleCoverController::class, 'store']);
+    Route::delete('titles/{title}/cover', [TitleCoverController::class, 'destroy']);
+});
+Route::middleware('auth:sanctum')->group(function () {
+   Route::post('titles/{title}/gallery', [TitleGalleryController::class, 'store']);
+Route::put('titles/{title}/gallery/order', [TitleGalleryController::class, 'reorder']);
+Route::delete('titles/{title}/gallery/{media}', [TitleGalleryController::class, 'destroy'])
+    ->whereNumber('media');
+});
+Route::middleware('auth:sanctum')->group(function () {
+    Route::get('suppliers', [SupplierController::class, 'index']);
+    Route::post('suppliers', [SupplierController::class, 'store']);
+    Route::put('suppliers/{supplier}', [SupplierController::class, 'update']);
+    Route::delete('suppliers/{supplier}', [SupplierController::class, 'destroy']);
+});
+Route::middleware('auth:sanctum')->group(function (){
+    Route::get('purchase-orders', [PurchaseOrderController::class, 'index']);
+    Route::get('purchase-orders/{purchaseOrder}', [PurchaseOrderController::class, 'show']);
+    Route::post('purchase-orders', [PurchaseOrderController::class, 'store']);
+    Route::put('purchase-orders/{purchaseOrder}', [PurchaseOrderController::class, 'update']);
+    Route::post('purchase-orders/{purchaseOrder}/place', [PurchaseOrderController::class, 'place']);
+    Route::post('purchase-orders/{purchaseOrder}/cancel', [PurchaseOrderController::class, 'cancel']);
+    Route::post('purchase-orders/{purchaseOrder}/receive', [PurchaseOrderController::class, 'receive']);
+});
+Route::middleware('auth:sanctum')->group(function () {
+    Route::get('copy-statuses', [CopyStatusController::class, 'index']);
+    Route::post('copies/{copy}/lost', [CopyStatusController::class, 'lost']);
+    Route::post('copies/{copy}/withdrawn', [CopyStatusController::class, 'withdraw']);
+Route::post('copies/{copy}/for-sale', [CopyStatusController::class, 'forSale']);
+Route::get('copies/{copy}/ledger', [LedgerController::class, 'copy']);
+Route::get('titles/{title}/ledger', [LedgerController::class, 'title'])->whereNumber('title');
+Route::get('locations', [LocationController::class, 'index']);
+Route::post('locations', [LocationController::class, 'store']);
+    Route::post('ledger-entries/{ledgerEntry}/reverse', [CopyStatusController::class, 'reverse']);
+Route::post('copies/{copy}/move', [CopyStatusController::class, 'move']);
+Route::post('copies/{copy}/photos', [CopyPhotoController::class, 'store']);
+Route::delete('copies/{copy}/photos/{photo}', [CopyPhotoController::class, 'destroy'])->whereNumber('photo');
+});
+
+
+Route::middleware('auth:sanctum')->group(function () {
+    Route::get('my/borrowings', [BorrowingController::class, 'index']);
+    Route::post('borrowings/{borrowing}/return', ReturnBorrowingController::class);
+    Route::post('borrowings/{borrowing}/report-lost', ReportLostBorrowingController::class);
+    Route::post('borrowings/{borrowing}/found', FoundBorrowingController::class);
+    Route::post('borrowings/{borrowing}/refund-lost-fine',RefundLostFineController::class);
+});
+Route::middleware('auth:sanctum')->group(function(){
+   Route::get('my/reservations', [ReservationController::class, 'index']);
+Route::get('reservations', [ReservationController::class, 'index']);
+Route::post('titles/{title}/reservations', [ReservationController::class, 'store']);
+Route::post('reservations/{reservation}/cancel', [ReservationController::class, 'cancel']);
+Route::post('reservations/{reservation}/checkout', CollectReservationController::class);
+});
+Route::post('webhooks/paymob', \App\Http\Controllers\PaymobWebhookController::class);
+Route::middleware('auth:sanctum')->group(function () {
+    Route::get('invoices/{invoice}/payments', [InvoicePaymentController::class, 'index']);
+    Route::post('invoices/{invoice}/payments', [InvoicePaymentController::class, 'store']);
+    Route::post('payments/{payment}/retry',    [InvoicePaymentController::class, 'retry']);
+Route::post('payments/{payment}/refunds', [PaymentRefundController::class, 'store']);
+});
+
+Route::middleware('auth:sanctum')->group(function () {
+
+Route::post('borrowings', CheckoutController::class);
+
+});
+

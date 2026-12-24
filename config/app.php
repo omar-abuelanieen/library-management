@@ -65,8 +65,7 @@ return [
     |
     */
 
-    'timezone' => 'UTC',
-
+'library_timezone' => env('LIBRARY_TIMEZONE', 'Africa/Cairo'),
     /*
     |--------------------------------------------------------------------------
     | Application Locale Configuration

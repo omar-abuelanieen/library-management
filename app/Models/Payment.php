@@ -11,8 +11,7 @@ class Payment extends Model
 {
     const UPDATED_AT = null;
 
-    protected $fillable = ['invoice_id', 'method', 'gateway', 'amount_minor', 'user_id'];
-
+protected $fillable = ['invoice_id', 'method', 'gateway', 'amount_minor', 'user_id', 'idempotency_key'];
     protected function casts(): array
     {
         return [

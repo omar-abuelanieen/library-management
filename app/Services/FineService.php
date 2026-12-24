@@ -31,9 +31,9 @@ final class FineService
 private readonly InvoiceBalance $balances,
 ) {}
 
-public function returnBook(Borrowing $borrowing, User $by, ?int $damageAmount = null, ?string $damageReason = null): Borrowing
+public function returnBook(Borrowing $borrowing, User $by, ?int $damageAmount = null, ?string $damageReason = null, array $photos = []): Borrowing
 {
-    return DB::transaction(function () use ($borrowing, $by, $damageAmount, $damageReason) {
+    return DB::transaction(function () use ($borrowing, $by, $damageAmount, $damageReason, $photos) {
         $b = $this->lock($borrowing);
         $now = now();
 
@@ -60,6 +60,10 @@ public function returnBook(Borrowing $borrowing, User $by, ?int $damageAmount = 
         $b->returned_at = $now;
         $b->returned_to = $by->id;
         $b->save();
+
+        foreach ($photos as $photo) {
+            $b->addMedia($photo)->toMediaCollection('damage_photos');
+        }
 
         return $b;
     });
